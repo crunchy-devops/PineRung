@@ -1,0 +1,24 @@
+# Optional Ngrok Edge Traffic Policy for https://pinerung.dev
+# Apply in ngrok dashboard or via: ngrok http --traffic-policy-file=/etc/ngrok/traffic-policy.yml ...
+on_http_request:
+  - name: rate-limit-2fa-auth
+    expressions:
+      - req.url.path.startsWith('/api/auth/')
+    actions:
+      - type: rate-limit
+        config:
+          name: pinerung-auth-limit
+          algorithm: sliding_window
+          capacity: 15
+          rate: 60s
+          bucket_key:
+            - conn.client_ip
+on_http_response:
+  - name: add-security-headers
+    actions:
+      - type: add-headers
+        config:
+          headers:
+            X-Frame-Options: DENY
+            X-Content-Type-Options: nosniff
+            Referrer-Policy: strict-origin-when-cross-origin

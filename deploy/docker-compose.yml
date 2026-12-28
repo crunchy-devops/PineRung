@@ -46,8 +46,50 @@ services:
       dockerfile: deploy/Dockerfile.frontend
     container_name: pinerung-web
     ports:
-      - "3000:80"
+      - "127.0.0.1:3000:80"
+    volumes:
+      - nginxlogs:/var/log/nginx
     depends_on: [api]
+    networks: [pinerung]
+
+  # Optional edge tunnel: docker compose --profile ngrok up -d (or --profile edge)
+  ngrok:
+    image: ngrok/ngrok:latest
+    container_name: pinerung-ngrok
+    profiles: ["ngrok", "edge"]
+    restart: unless-stopped
+    environment:
+      NGROK_AUTHTOKEN: ${NGROK_AUTHTOKEN:?Set NGROK_AUTHTOKEN in .env}
+      NGROK_DOMAIN: ${NGROK_DOMAIN:-pinerung.dev}
+    command:
+      - "http"
+      - "--url=https://${NGROK_DOMAIN:-pinerung.dev}"
+      - "--traffic-policy-file=/etc/ngrok/traffic-policy.yml"
+      - "http://web:80"
+    volumes:
+      - ./ngrok/traffic-policy.yml:/etc/ngrok/traffic-policy.yml:ro
+    ports:
+      - "127.0.0.1:4040:4040"
+    depends_on: [web]
+    networks: [pinerung]
+
+  # Optional CrowdSec IDS/IPS (replaces Fail2Ban): docker compose --profile crowdsec up -d (or --profile edge)
+  crowdsec:
+    image: crowdsecurity/crowdsec:latest
+    container_name: pinerung-crowdsec
+    profiles: ["crowdsec", "edge"]
+    restart: unless-stopped
+    environment:
+      COLLECTIONS: ${CROWDSEC_COLLECTIONS:-crowdsecurity/linux crowdsecurity/sshd crowdsecurity/nginx crowdsecurity/http-cve}
+      GID: "${GID:-1000}"
+    volumes:
+      - ./crowdsec/acquis.yaml:/etc/crowdsec/acquis.yaml:ro
+      - nginxlogs:/var/log/nginx:ro
+      - /var/log/secure:/var/log/secure:ro
+      - crowdsec_db:/var/lib/crowdsec/data
+      - crowdsec_config:/etc/crowdsec
+    ports:
+      - "127.0.0.1:8085:8080"
     networks: [pinerung]
 
   # Optional profile: docker compose --profile sonarqube up -d
@@ -106,6 +148,9 @@ services:
 volumes:
   pgdata:
   gitrepos:
+  nginxlogs:
+  crowdsec_db:
+  crowdsec_config:
   sonarqubedb:
   sonarqubedata:
   sonarqubeextensions:
@@ -114,4 +159,3 @@ volumes:
 networks:
   pinerung:
     driver: bridge
-

@@ -294,3 +294,74 @@ Par défaut, **PineRung** exécute la porte *Analyse statique (SonarQube)* avec 
    ```
    Lorsque SonarQube renvoie `OK`, le serveur PineRung signe la preuve **HMAC-SHA256** (si les 3 autres portes sont vertes) ; un statut `ERROR` ou `WARN` maintient automatiquement la quarantaine.
 
+---
+
+## 9. Exposer `pinerung.dev` via Ngrok et protéger AlmaLinux 10 avec CrowdSec
+
+Pour exposer **PineRung** sur votre domaine personnalisé **`pinerung.dev`** sans ouvrir de port HTTP entrant sur GCP, et remplacer **Fail2Ban** par **CrowdSec** :
+
+### 9.1 Préparer le domaine et le fichier `.env`
+
+1. Dans le tableau de bord Ngrok, réservez le domaine **`pinerung.dev`** et créez les enregistrements DNS (`CNAME`) indiqués par Ngrok chez votre registrar.
+2. Copiez un jeton d’authentification Ngrok dans `.env` (ne committez jamais ce fichier) :
+   ```dotenv
+   NGROK_AUTHTOKEN=votre_authtoken_ngrok
+   NGROK_DOMAIN=pinerung.dev
+   CROWDSEC_COLLECTIONS=crowdsecurity/linux crowdsecurity/sshd crowdsecurity/nginx crowdsecurity/http-cve
+   ```
+   Un fichier optionnel `deploy/ngrok/traffic-policy.yml` est déjà fourni : il applique une limitation de débit sur `/api/auth/*` (15 requêtes / 60 s par IP cliente) ainsi que des en-têtes de sécurité (`X-Frame-Options`, `X-Content-Type-Options`, `Referrer-Policy`).
+
+### 9.2 Démarrer Ngrok et CrowdSec via Docker Compose
+
+Le profil `edge` active simultanément les services `ngrok` et `crowdsec` (vous pouvez aussi utiliser `--profile ngrok` ou `--profile crowdsec` séparément) :
+
+```bash
+docker compose -f deploy/docker-compose.yml --profile edge up -d
+```
+
+Tous les ports d’administration et internes restent liés à `127.0.0.1` uniquement :
+- **Nginx (`web`)** : `127.0.0.1:3000`
+- **Inspecteur Ngrok** : `127.0.0.1:4040`
+- **API locale CrowdSec (LAPI)** : `127.0.0.1:8085` (évite tout conflit avec l’API PineRung sur `8080`)
+
+### 9.3 Installer le bouncer `nftables` sur l’hôte AlmaLinux 10 (en remplacement de Fail2Ban)
+
+1. Si Fail2Ban est présent, désactivez-le pour éviter les doublons :
+   ```bash
+   sudo systemctl disable --now fail2ban 2>/dev/null || true
+   ```
+2. Ajoutez le dépôt CrowdSec puis installez le bouncer `nftables` :
+   ```bash
+   curl -s https://packagecloud.io/install/repositories/crowdsec/crowdsec/script.rpm.sh | sudo bash
+   sudo dnf install -y crowdsec-firewall-bouncer-nftables
+   ```
+3. Générez une clé API dédiée pour ce bouncer :
+   ```bash
+   docker compose -f deploy/docker-compose.yml exec crowdsec \
+     cscli bouncers add almalinux-nftables
+   ```
+4. Éditez `/etc/crowdsec/bouncers/crowdsec-firewall-bouncer.yaml` et renseignez :
+   ```yaml
+   api_url: http://127.0.0.1:8085/
+   api_key: <CLE_GENEREE_CI_DESSUS>
+   ```
+5. Démarrez et activez le service :
+   ```bash
+   sudo systemctl enable --now crowdsec-firewall-bouncer
+   ```
+
+> **SELinux & logs hôte** : la configuration `deploy/crowdsec/acquis.yaml` lit les journaux Nginx (`nginxlogs`) ainsi que `/var/log/secure` sur AlmaLinux 10 (SSH). Sur une instance avec SELinux en mode `Enforcing`, assurez-vous que le montage `/var/log/secure:ro` est autorisé (ou utilisez le suffixe `:ro,Z` uniquement si nécessaire sans altérer le contexte de `rsyslog` — privilégiez une règle SELinux locale ou le suivi de `journalctl -u sshd` si vous rencontrez un refus `AVC`).
+
+### 9.4 Vérification et point d’attention sur les IP réelles (`X-Forwarded-For`)
+
+- **Contrôler les métriques et blocages CrowdSec** :
+  ```bash
+  docker compose -f deploy/docker-compose.yml exec crowdsec cscli metrics
+  docker compose -f deploy/docker-compose.yml exec crowdsec cscli decisions list
+  ```
+- **Accéder à l’inspecteur Ngrok de façon sécurisée** (sans exposer `4040`) :
+  ```bash
+  ssh -L 4040:127.0.0.1:4040 <utilisateur>@<ip-gcp>
+  ```
+  Puis ouvrez `http://127.0.0.1:4040` localement.
+- **Note importante IP réelle derrière Ngrok** : lorsqu’une requête HTTP passe par le tunnel Ngrok, la VM AlmaLinux reçoit la connexion TCP depuis la passerelle Ngrok et non depuis l’IP du visiteur. Le bouncer `nftables` bloque donc immédiatement les attaques niveau hôte (ex. SSH port 22, en remplacement de Fail2Ban). Pour le trafic HTTP, CrowdSec lit bien l’IP cliente dans l’en-tête `X-Forwarded-For` journalisé par Nginx ; pour bloquer ces IP HTTP au plus près de la bordure, appuyez-vous sur la `traffic-policy.yml` de Ngrok (rate limiting / filtrage IP) ou ajoutez un bouncer HTTP configuré avec `X-Forwarded-For` et `set_real_ip_from`.
