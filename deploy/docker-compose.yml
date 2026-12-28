@@ -3,8 +3,8 @@ services:
     image: postgres:16-alpine
     container_name: pinerung-db
     environment:
-      POSTGRES_USER: pinerung
-      POSTGRES_PASSWORD: change_me_in_env
+      POSTGRES_USER: ${PGUSER}
+      POSTGRES_PASSWORD: ${PGPASSWORD}
       POSTGRES_DB: pinerung_meta
     volumes:
       - pgdata:/var/lib/postgresql/data
@@ -25,8 +25,8 @@ services:
       PORT: "8080"
       PGHOST: postgres
       PGPORT: "5432"
-      PGUSER: pinerung
-      PGPASSWORD: change_me_in_env
+      PGUSER: ${PGUSER}
+      PGPASSWORD: ${PGPASSWORD}
       PGDATABASE: pinerung_meta
       GEMINI_API_KEY: ${GEMINI_API_KEY}
       SONARQUBE_WEBHOOK_SECRET: ${SONARQUBE_WEBHOOK_SECRET:-}

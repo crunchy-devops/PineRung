@@ -66,7 +66,7 @@ Le blueprint conteneurisé se trouve dans le dossier `deploy/` (`docker-compose.
 
 2. Démarrez la stack complète :
    ```bash
-   docker compose -f deploy/docker-compose.yml up --build -d
+   
    ```
 
 3. Au premier démarrage de PostgreSQL (`pinerung-db`), le script `deploy/backend/schema.sql` est exécuté automatiquement pour créer :
@@ -364,4 +364,9 @@ Tous les ports d’administration et internes restent liés à `127.0.0.1` uniqu
   ssh -L 4040:127.0.0.1:4040 <utilisateur>@<ip-gcp>
   ```
   Puis ouvrez `http://127.0.0.1:4040` localement.
-- **Note importante IP réelle derrière Ngrok** : lorsqu’une requête HTTP passe par le tunnel Ngrok, la VM AlmaLinux reçoit la connexion TCP depuis la passerelle Ngrok et non depuis l’IP du visiteur. Le bouncer `nftables` bloque donc immédiatement les attaques niveau hôte (ex. SSH port 22, en remplacement de Fail2Ban). Pour le trafic HTTP, CrowdSec lit bien l’IP cliente dans l’en-tête `X-Forwarded-For` journalisé par Nginx ; pour bloquer ces IP HTTP au plus près de la bordure, appuyez-vous sur la `traffic-policy.yml` de Ngrok (rate limiting / filtrage IP) ou ajoutez un bouncer HTTP configuré avec `X-Forwarded-For` et `set_real_ip_from`.
+**Note importante IP réelle derrière Ngrok** : lorsqu’une requête HTTP passe par le tunnel Ngrok, la VM AlmaLinux
+reçoit la connexion TCP depuis la passerelle Ngrok et non depuis l’IP du visiteur. Le bouncer `nftables` bloque donc
+immédiatement les attaques niveau hôte (ex. SSH port 22, en remplacement de Fail2Ban). Pour le trafic HTTP, CrowdSec 
+lit bien l’IP cliente dans l’en-tête `X-Forwarded-For` journalisé par Nginx ; pour bloquer ces IP HTTP au plus près 
+de la bordure, appuyez-vous sur la `traffic-policy.yml` de Ngrok (rate limiting / filtrage IP) ou ajoutez un bouncer
+HTTP configuré avec `X-Forwarded-For` et `set_real_ip_from`.
