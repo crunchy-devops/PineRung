@@ -151,9 +151,59 @@ export interface FirstClassConflict {
   resolution?: 'ours' | 'theirs' | 'both';
 }
 
+export interface ChangeApproval {
+  reviewer: string;
+  rev: number;
+  patchId: string;
+  timestamp: string;
+  preserved: boolean;
+}
+
+export interface ChangeReviewComment {
+  id: string;
+  author: string;
+  rev: number;
+  body: string;
+  timestamp: string;
+}
+
+export interface MergeQueueNodeResult {
+  nodeId: string;
+  changeId: string;
+  title: string;
+  status: 'pending' | 'passed' | 'failed' | 'ejected';
+  detail: string;
+}
+
+export interface MergeQueueBatch {
+  id: string;
+  stackId: string;
+  stackTitle: string;
+  nodeIds: string[];
+  changeIds: string[];
+  status: 'queued' | 'merged' | 'partially_ejected' | 'ejected';
+  results: MergeQueueNodeResult[];
+  summary: string;
+  actor: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
 export interface OperationLogEntry {
   opId: string;
-  action: 'seed' | 'revision' | 'reverify' | 'ai_audit' | 'plan_stack' | 'resolve_conflict' | 'land' | 'undo';
+  action:
+    | 'seed'
+    | 'revision'
+    | 'reverify'
+    | 'ai_audit'
+    | 'plan_stack'
+    | 'resolve_conflict'
+    | 'approve'
+    | 'rebase'
+    | 'enqueue'
+    | 'merge_queue'
+    | 'land'
+    | 'undo';
   description: string;
   actor: string;
   actorKind: 'human' | 'agent';
@@ -177,8 +227,13 @@ export interface ChangeNode {
   parentIds: string[];
   revision: number;
   contentHash: string;
+  patchId?: string;
   baseSource: string;
   headSource: string;
+  lastReviewedRev?: number;
+  lastReviewedSource?: string;
+  approvals?: ChangeApproval[];
+  reviewComments?: ChangeReviewComment[];
   status: ChangeNodeStatus;
   verificationStatus: VerificationStatus;
   checks: VerificationCheck[];
@@ -187,6 +242,7 @@ export interface ChangeNode {
   revisions: ChangeRevision[];
   createdAt: string;
   updatedAt: string;
+  rebasedFromMainAt?: string;
   landedAt?: string;
 }
 
@@ -195,6 +251,7 @@ export interface ServerStateSnapshot {
   pullRequests: PullRequest[];
   changeNodes: ChangeNode[];
   opLog?: OperationLogEntry[];
+  mergeQueue?: MergeQueueBatch[];
 }
 
 export type WSMessage =
@@ -207,5 +264,6 @@ export type WSMessage =
   | { type: 'commit:created'; diagramId: string; branch: string; commit: GitCommit; source: string }
   | { type: 'pr:updated'; pr: PullRequest }
   | { type: 'pr:merged'; pr: PullRequest; diagram: DiagramDoc }
-  | { type: 'graph:updated'; changeNodes: ChangeNode[]; opLog?: OperationLogEntry[] }
+  | { type: 'graph:updated'; changeNodes: ChangeNode[]; opLog?: OperationLogEntry[]; mergeQueue?: MergeQueueBatch[] }
   | { type: 'cursor:moved'; clientId: string; diagramId: string; branch: string; cursorLine: number; name: string; color: string };
+

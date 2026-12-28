@@ -1,15 +1,33 @@
 import crypto from 'crypto';
+import { computeLineDiff } from '../src/shared/diff.ts';
 import type {
+  ChangeApproval,
   ChangeLayer,
   ChangeNode,
+  ChangeReviewComment,
   ChangeRevision,
   FirstClassConflict,
+  MergeQueueBatch,
+  MergeQueueNodeResult,
   VerificationCheck,
   VerificationStatus,
 } from '../src/shared/types.ts';
 
 export function hashContent(text: string): string {
   return crypto.createHash('sha256').update(text).digest('hex').slice(0, 12);
+}
+
+/**
+ * Semantic patch hash equivalent to `git patch-id`: hashes only normalized
+ * added/removed diff lines so pure rebases preserve approvals.
+ */
+export function computePatchId(baseSource: string, headSource: string): string {
+  const diff = computeLineDiff(baseSource, headSource);
+  const signature = diff
+    .filter((ln) => ln.type === 'add' || ln.type === 'remove')
+    .map((ln) => `${ln.type === 'add' ? '+' : '-'}${ln.content.trim()}`)
+    .join('\n');
+  return hashContent(signature || 'empty-diff');
 }
 
 export function buildSeedConflictForUi03(): FirstClassConflict {
@@ -146,6 +164,12 @@ stop
   const h3 = hashContent(uiHead);
   const h4 = hashContent(gateHead);
 
+  const schemaRev1Source = schemaBase.replace('title : varchar(200)\n}', 'title : varchar(200)\n  org_id : uuid\n}\n\nentity org_quotas {\n  * org_id : uuid\n  --\n  max_diagrams : integer\n}');
+  const p1 = computePatchId(schemaBase, schemaHead);
+  const p2 = computePatchId(apiBase, apiHead);
+  const p3 = computePatchId(uiBase, uiHead);
+  const p4 = computePatchId(gateBase, gateHead);
+
   return [
     {
       id: 'cn-schema-01',
@@ -162,8 +186,29 @@ stop
       parentIds: [],
       revision: 2,
       contentHash: h1,
+      patchId: p1,
       baseSource: schemaBase,
       headSource: schemaHead,
+      lastReviewedRev: 1,
+      lastReviewedSource: schemaRev1Source,
+      approvals: [
+        {
+          reviewer: 'Elena Vance',
+          rev: 1,
+          patchId: computePatchId(schemaBase, schemaRev1Source),
+          timestamp: iso(95),
+          preserved: false,
+        },
+      ],
+      reviewComments: [
+        {
+          id: 'rc-seed-1',
+          author: 'Elena Vance',
+          rev: 1,
+          body: 'Bonne séparation org_quotas. Ajoutez reset_at pour le calcul précis du Retry-After.',
+          timestamp: iso(95),
+        },
+      ],
       status: 'ready',
       verificationStatus: 'verified',
       checks: [
@@ -175,11 +220,11 @@ stop
       revisions: [
         {
           rev: 1,
-          contentHash: hashContent(schemaBase + '\nentity org_quotas {}'),
+          contentHash: hashContent(schemaRev1Source),
           author: 'Agent-Schema',
           authorKind: 'agent',
           note: 'Création initiale de org_quotas',
-          headSource: schemaBase,
+          headSource: schemaRev1Source,
           timestamp: iso(110),
         },
         {
@@ -210,8 +255,29 @@ stop
       parentIds: ['cn-schema-01'],
       revision: 1,
       contentHash: h2,
+      patchId: p2,
       baseSource: apiBase,
       headSource: apiHead,
+      lastReviewedRev: 1,
+      lastReviewedSource: apiHead,
+      approvals: [
+        {
+          reviewer: 'Marcus Chen',
+          rev: 1,
+          patchId: p2,
+          timestamp: iso(30),
+          preserved: true,
+        },
+      ],
+      reviewComments: [
+        {
+          id: 'rc-seed-2',
+          author: 'Marcus Chen',
+          rev: 1,
+          body: 'Payload HTTP 429 conforme. Cette approbation survivra au rebase automatique après le merge de CHG-QUOTA-01.',
+          timestamp: iso(30),
+        },
+      ],
       status: 'stacked',
       verificationStatus: 'verified',
       checks: [
@@ -249,8 +315,11 @@ stop
       parentIds: ['cn-schema-01'],
       revision: 1,
       contentHash: h3,
+      patchId: p3,
       baseSource: uiBase,
       headSource: uiHead,
+      approvals: [],
+      reviewComments: [],
       status: 'stacked',
       verificationStatus: 'conflict',
       conflicts: [buildSeedConflictForUi03()],
@@ -295,8 +364,11 @@ stop
       parentIds: ['cn-api-02', 'cn-ui-03'],
       revision: 1,
       contentHash: h4,
+      patchId: p4,
       baseSource: gateBase,
       headSource: gateHead,
+      approvals: [],
+      reviewComments: [],
       status: 'stacked',
       verificationStatus: 'pending',
       checks: [
@@ -479,6 +551,15 @@ export function addRevisionToNode(
   target.headSource = payload.headSource;
   target.revision = nextRev;
   target.contentHash = nextHash;
+  const nextPatchId = computePatchId(target.baseSource, payload.headSource);
+  target.patchId = nextPatchId;
+  // Preserve approvals only when semantic patch-id is unchanged
+  if (Array.isArray(target.approvals)) {
+    target.approvals = target.approvals.map((a) => ({
+      ...a,
+      preserved: a.patchId === nextPatchId,
+    }));
+  }
   target.revisions = [revEntry, ...target.revisions];
   target.updatedAt = now;
   const res = runDeterministicChecks(target, nodes);
@@ -584,9 +665,17 @@ export function resolveConflictOnNode(
 
   const nextRev = target.revision + 1;
   const nextHash = hashContent(nextSource);
+  const nextPatchId = computePatchId(target.baseSource, nextSource);
   target.headSource = nextSource;
   target.revision = nextRev;
   target.contentHash = nextHash;
+  target.patchId = nextPatchId;
+  if (Array.isArray(target.approvals)) {
+    target.approvals = target.approvals.map((a) => ({
+      ...a,
+      preserved: a.patchId === nextPatchId,
+    }));
+  }
   target.revisions = [
     {
       rev: nextRev,
@@ -638,8 +727,111 @@ export function verifyStackTopologically(nodes: ChangeNode[], stackId?: string):
   return nodes;
 }
 
+export function approveChangeNode(
+  nodes: ChangeNode[],
+  nodeId: string,
+  reviewer: string
+): ChangeNode[] {
+  const target = nodes.find((n) => n.id === nodeId);
+  if (!target) throw new Error('ChangeNode introuvable.');
+  const now = new Date().toISOString();
+  const patchId = target.patchId ?? computePatchId(target.baseSource, target.headSource);
+  target.patchId = patchId;
+  target.lastReviewedRev = target.revision;
+  target.lastReviewedSource = target.headSource;
+  const list: ChangeApproval[] = [...(target.approvals ?? [])];
+  const existingIdx = list.findIndex((a) => a.reviewer === reviewer);
+  const approval: ChangeApproval = {
+    reviewer,
+    rev: target.revision,
+    patchId,
+    timestamp: now,
+    preserved: true,
+  };
+  if (existingIdx >= 0) {
+    list[existingIdx] = approval;
+  } else {
+    list.push(approval);
+  }
+  target.approvals = list;
+  target.updatedAt = now;
+  return nodes;
+}
+
+export function addReviewCommentOnNode(
+  nodes: ChangeNode[],
+  nodeId: string,
+  author: string,
+  body: string
+): ChangeNode[] {
+  const target = nodes.find((n) => n.id === nodeId);
+  if (!target) throw new Error('ChangeNode introuvable.');
+  const clean = body.trim();
+  if (!clean) throw new Error('Commentaire vide.');
+  const now = new Date().toISOString();
+  const comment: ChangeReviewComment = {
+    id: `rc-${hashContent(`${nodeId}-${Date.now()}-${clean}`).slice(0, 8)}`,
+    author,
+    rev: target.revision,
+    body: clean,
+    timestamp: now,
+  };
+  target.reviewComments = [...(target.reviewComments ?? []), comment];
+  target.updatedAt = now;
+  return nodes;
+}
+
+/**
+ * Atomic server-side rebase: when lower nodes land into `main`, replay upper
+ * nodes in memory and preserve approvals whose semantic patch-id did not change.
+ */
+export function rebaseStackDescendantsAfterLand(
+  nodes: ChangeNode[],
+  stackId: string,
+  landedIds: Set<string>,
+  now: string
+): { rebasedCount: number; preservedApprovals: number } {
+  let rebasedCount = 0;
+  let preservedApprovals = 0;
+
+  const stackNodes = topologicalSort(nodes.filter((n) => n.stackId === stackId));
+  for (const n of stackNodes) {
+    if (n.status === 'landed') continue;
+    const hadLandedParent = n.parentIds.some((pid) => landedIds.has(pid));
+    if (!hadLandedParent) continue;
+
+    const currentPatchId = n.patchId ?? computePatchId(n.baseSource, n.headSource);
+    n.patchId = currentPatchId;
+    n.rebasedFromMainAt = now;
+    n.updatedAt = now;
+
+    let nodePreserved = 0;
+    if (Array.isArray(n.approvals) && n.approvals.length > 0) {
+      n.approvals = n.approvals.map((a) => {
+        const keep = a.patchId === currentPatchId;
+        if (keep) nodePreserved++;
+        return { ...a, preserved: keep };
+      });
+    }
+    preservedApprovals += nodePreserved;
+    rebasedCount++;
+
+    const res = runDeterministicChecks(n, nodes);
+    n.checks = res.checks;
+    n.verificationStatus = res.verificationStatus;
+    n.status = n.verificationStatus === 'verified' ? 'ready' : 'stacked';
+    if (nodePreserved > 0) {
+      n.aiNote = `Rebasé atomiquement sur main — ${nodePreserved} approbation(s) préservée(s) (patch-id #${currentPatchId.slice(0, 7)} inchangé).`;
+    }
+  }
+
+  return { rebasedCount, preservedApprovals };
+}
+
 export function landVerifiedPrefix(nodes: ChangeNode[], stackId: string, nodeId?: string): {
   landedCount: number;
+  rebasedCount: number;
+  preservedApprovals: number;
   nodes: ChangeNode[];
 } {
   const byId = new Map(nodes.map((n) => [n.id, n]));
@@ -656,6 +848,7 @@ export function landVerifiedPrefix(nodes: ChangeNode[], stackId: string, nodeId?
   };
 
   let landedCount = 0;
+  const landedIds = new Set<string>();
   if (nodeId) {
     const target = byId.get(nodeId);
     if (!target) throw new Error('Nœud introuvable.');
@@ -677,6 +870,7 @@ export function landVerifiedPrefix(nodes: ChangeNode[], stackId: string, nodeId?
         n.status = 'landed';
         n.landedAt = now;
         n.updatedAt = now;
+        landedIds.add(n.id);
         landedCount++;
       }
     }
@@ -686,12 +880,137 @@ export function landVerifiedPrefix(nodes: ChangeNode[], stackId: string, nodeId?
         n.status = 'landed';
         n.landedAt = now;
         n.updatedAt = now;
+        landedIds.add(n.id);
         landedCount++;
       }
     }
   }
 
-  return { landedCount, nodes };
+  const rebaseInfo =
+    landedIds.size > 0
+      ? rebaseStackDescendantsAfterLand(nodes, stackId, landedIds, now)
+      : { rebasedCount: 0, preservedApprovals: 0 };
+
+  return {
+    landedCount,
+    rebasedCount: rebaseInfo.rebasedCount,
+    preservedApprovals: rebaseInfo.preservedApprovals,
+    nodes,
+  };
+}
+
+export function executeMergeQueueBatch(
+  nodes: ChangeNode[],
+  batch: MergeQueueBatch,
+  options?: { simulateFailIndex?: number }
+): {
+  batch: MergeQueueBatch;
+  mergedCount: number;
+  ejectedCount: number;
+  rebasedCount: number;
+  preservedApprovals: number;
+} {
+  const now = new Date().toISOString();
+  const byId = new Map(nodes.map((n) => [n.id, n]));
+  const batchIdSet = new Set(batch.nodeIds);
+  const ordered = topologicalSort(
+    batch.nodeIds.map((id) => byId.get(id)).filter((n): n is ChangeNode => Boolean(n))
+  );
+
+  const failedIds = new Set<string>();
+  const landedIds = new Set<string>();
+  const results: MergeQueueNodeResult[] = [];
+
+  ordered.forEach((node, idx) => {
+    const failedAncestor = node.parentIds.find((pid) => failedIds.has(pid));
+    if (failedAncestor) {
+      failedIds.add(node.id);
+      const anc = byId.get(failedAncestor);
+      results.push({
+        nodeId: node.id,
+        changeId: node.changeId,
+        title: node.title,
+        status: 'ejected',
+        detail: `Éjecté automatiquement : dépend de ${anc?.changeId ?? failedAncestor} (échec en amont).`,
+      });
+      return;
+    }
+
+    const simulatedFail =
+      typeof options?.simulateFailIndex === 'number' && options.simulateFailIndex === idx;
+    const hasConflict = (node.conflicts ?? []).some((c) => !c.resolved);
+    const hasFailedCheck = node.checks.some((c) => c.status === 'failed');
+    const unlandedExternalParent = node.parentIds.some((pid) => {
+      if (batchIdSet.has(pid)) return false;
+      const p = byId.get(pid);
+      return p && p.status !== 'landed';
+    });
+
+    if (simulatedFail || hasConflict || hasFailedCheck || unlandedExternalParent) {
+      failedIds.add(node.id);
+      const reason = simulatedFail
+        ? `Échec simulé aux tests d’intégration sur le maillon #${idx + 1}.`
+        : hasConflict
+        ? 'Conflit de première classe non résolu dans le commit.'
+        : hasFailedCheck
+        ? 'Contrôle déterministe en échec.'
+        : 'Un parent hors file de fusion n’est pas encore atterri.';
+      results.push({
+        nodeId: node.id,
+        changeId: node.changeId,
+        title: node.title,
+        status: 'failed',
+        detail: `${reason} Retiré sans polluer main.`,
+      });
+      return;
+    }
+
+    // Node passed: land atomically into main
+    if (node.status !== 'landed') {
+      node.status = 'landed';
+      node.landedAt = now;
+      node.updatedAt = now;
+      landedIds.add(node.id);
+    }
+    results.push({
+      nodeId: node.id,
+      changeId: node.changeId,
+      title: node.title,
+      status: 'passed',
+      detail: 'Vérifié et fusionné atomiquement dans main.',
+    });
+  });
+
+  const rebaseInfo =
+    landedIds.size > 0
+      ? rebaseStackDescendantsAfterLand(nodes, batch.stackId, landedIds, now)
+      : { rebasedCount: 0, preservedApprovals: 0 };
+
+  const mergedCount = results.filter((r) => r.status === 'passed').length;
+  const ejectedCount = results.filter((r) => r.status === 'failed' || r.status === 'ejected').length;
+
+  batch.results = results;
+  batch.updatedAt = now;
+  batch.status =
+    ejectedCount === 0
+      ? 'merged'
+      : mergedCount === 0
+      ? 'ejected'
+      : 'partially_ejected';
+  batch.summary =
+    ejectedCount === 0
+      ? `Lot fusionné atomiquement (${mergedCount}/${results.length} nœuds). Rebase serveur effectué (${rebaseInfo.rebasedCount} rebasé(s), ${rebaseInfo.preservedApprovals} approbation(s) préservée(s)).`
+      : mergedCount === 0
+      ? `Lot intégralement éjecté (${ejectedCount} nœud(s)) — le tronc commun main est resté intact.`
+      : `${mergedCount} nœud(s) fusionné(s) atomiquement ; ${ejectedCount} nœud(s) (et leurs dépendants) éjecté(s) sans polluer main.`;
+
+  return {
+    batch,
+    mergedCount,
+    ejectedCount,
+    rebasedCount: rebaseInfo.rebasedCount,
+    preservedApprovals: rebaseInfo.preservedApprovals,
+  };
 }
 
 export function createLayerNode(input: {
@@ -727,8 +1046,11 @@ export function createLayerNode(input: {
     parentIds: input.parentIds,
     revision: 1,
     contentHash,
+    patchId: computePatchId(input.baseSource, input.headSource),
     baseSource: input.baseSource,
     headSource: input.headSource,
+    approvals: [],
+    reviewComments: [],
     status: 'stacked',
     verificationStatus: 'pending',
     checks: [],

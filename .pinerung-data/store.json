@@ -321,7 +321,28 @@
         }
       ],
       "createdAt": "2026-12-28T08:28:58.215Z",
-      "updatedAt": "2026-12-28T09:36:58.215Z"
+      "updatedAt": "2026-12-28T09:36:58.215Z",
+      "patchId": "c73b4505a5fc",
+      "approvals": [
+        {
+          "reviewer": "Elena Vance",
+          "rev": 1,
+          "patchId": "a9da7c2918bc",
+          "timestamp": "2026-12-28T09:06:27.090Z",
+          "preserved": false
+        }
+      ],
+      "reviewComments": [
+        {
+          "id": "rc-seed-1",
+          "author": "Elena Vance",
+          "rev": 1,
+          "body": "Bonne séparation org_quotas. Ajoutez reset_at pour le calcul précis du Retry-After.",
+          "timestamp": "2026-12-28T09:06:27.090Z"
+        }
+      ],
+      "lastReviewedRev": 1,
+      "lastReviewedSource": "@startuml\ntitle PineRung Metadata Schema\nentity diagrams {\n  * id : uuid\n  --\n  slug : varchar(120)\n  title : varchar(200)\n  org_id : uuid\n}\n\nentity org_quotas {\n  * org_id : uuid\n  --\n  max_diagrams : integer\n}\n@enduml"
     },
     {
       "id": "cn-api-02",
@@ -377,7 +398,28 @@
         }
       ],
       "createdAt": "2026-12-28T09:43:58.215Z",
-      "updatedAt": "2026-12-28T09:43:58.215Z"
+      "updatedAt": "2026-12-28T09:43:58.215Z",
+      "patchId": "3a5e52f96491",
+      "approvals": [
+        {
+          "reviewer": "Marcus Chen",
+          "rev": 1,
+          "patchId": "3a5e52f96491",
+          "timestamp": "2026-12-28T10:11:27.090Z",
+          "preserved": true
+        }
+      ],
+      "reviewComments": [
+        {
+          "id": "rc-seed-2",
+          "author": "Marcus Chen",
+          "rev": 1,
+          "body": "Payload HTTP 429 conforme. Cette approbation survivra au rebase automatique après le merge de CHG-QUOTA-01.",
+          "timestamp": "2026-12-28T10:11:27.090Z"
+        }
+      ],
+      "lastReviewedRev": 1,
+      "lastReviewedSource": "@startuml\ntitle Quota Guard API\n' @prompt[feature] Go API: Enforce org_quotas check atomically before running AI agents or creating diagrams.\n' @prompt[test] Backend: Verify HTTP 429 QuotaExceeded payload returns retry_after_sec.\nparticipant \"Client\" as C\nparticipant \"Go API\" as API\nparticipant \"Quota Middleware\" as QM\ndatabase \"PostgreSQL\" as DB\nC -> API : POST /api/diagrams\nAPI -> QM : Check org_quotas(org_id)\nQM -> DB : SELECT max_agent_runs_per_hour, current_runs\nalt Under quota\n  DB --> QM : Allowed\n  QM --> API : Pass\n  API -> DB : INSERT diagram + increment current_runs\n  DB --> API : 201 Created\nelse Quota exceeded\n  DB --> QM : Limit reached\n  API --> C : 429 QuotaExceeded (retry_after_sec)\nend\n@enduml"
     },
     {
       "id": "cn-ui-03",
@@ -452,7 +494,10 @@
           "localLine": "component \"429 Retry Banner\" as Banner (retry_after_sec sans reset_at)",
           "resolved": false
         }
-      ]
+      ],
+      "patchId": "d2618ab74916",
+      "approvals": [],
+      "reviewComments": []
     },
     {
       "id": "cn-gate-04",
@@ -508,7 +553,10 @@
         }
       ],
       "createdAt": "2026-12-28T09:53:58.215Z",
-      "updatedAt": "2026-12-28T09:53:58.215Z"
+      "updatedAt": "2026-12-28T09:53:58.215Z",
+      "patchId": "f774878b3848",
+      "approvals": [],
+      "reviewComments": []
     }
   ],
   "opLog": [
@@ -773,5 +821,6 @@
         }
       ]
     }
-  ]
+  ],
+  "mergeQueue": []
 }

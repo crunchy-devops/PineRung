@@ -393,9 +393,13 @@ async function startServer() {
     }
   });
 
-  // --- Greenfield Verified Change Graph & jj Op Log Routes ---
+  // --- Greenfield Verified Change Graph, jj Op Log & Atomic Merge Queue Routes ---
   app.get('/api/graph', (_req, res) => {
-    res.json({ changeNodes: store.getChangeNodes(), opLog: store.getOpLog() });
+    res.json({
+      changeNodes: store.getChangeNodes(),
+      opLog: store.getOpLog(),
+      mergeQueue: store.getMergeQueue(),
+    });
   });
 
   app.post('/api/graph/nodes/:id/revision', (req, res) => {
@@ -412,10 +416,51 @@ async function startServer() {
         author: String(author || 'Agent'),
         authorKind: authorKind === 'agent' ? 'agent' : 'human',
       });
-      broadcast({ type: 'graph:updated', changeNodes: result.changeNodes, opLog: result.opLog });
-      res.json(result);
+      broadcast({
+        type: 'graph:updated',
+        changeNodes: result.changeNodes,
+        opLog: result.opLog,
+        mergeQueue: store.getMergeQueue(),
+      });
+      res.json({ ...result, mergeQueue: store.getMergeQueue() });
     } catch (err) {
       res.status(400).json({ error: err instanceof Error ? err.message : 'Revision failed.' });
+    }
+  });
+
+  app.post('/api/graph/nodes/:id/approve', (req, res) => {
+    try {
+      const { reviewer } = (req.body ?? {}) as { reviewer?: string };
+      const result = store.approveNode(req.params.id, String(reviewer || 'Reviewer'));
+      broadcast({
+        type: 'graph:updated',
+        changeNodes: result.changeNodes,
+        opLog: result.opLog,
+        mergeQueue: result.mergeQueue,
+      });
+      res.json(result);
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Approval failed.' });
+    }
+  });
+
+  app.post('/api/graph/nodes/:id/comments', (req, res) => {
+    try {
+      const { author, body } = (req.body ?? {}) as { author?: string; body?: string };
+      if (!body?.trim()) {
+        res.status(400).json({ error: 'Le commentaire est requis.' });
+        return;
+      }
+      const result = store.addNodeComment(req.params.id, String(author || 'Reviewer'), body.trim());
+      broadcast({
+        type: 'graph:updated',
+        changeNodes: result.changeNodes,
+        opLog: result.opLog,
+        mergeQueue: result.mergeQueue,
+      });
+      res.json(result);
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Comment failed.' });
     }
   });
 
@@ -435,8 +480,13 @@ async function startServer() {
         strategy,
         String(actor || 'Collaborator')
       );
-      broadcast({ type: 'graph:updated', changeNodes: result.changeNodes, opLog: result.opLog });
-      res.json(result);
+      broadcast({
+        type: 'graph:updated',
+        changeNodes: result.changeNodes,
+        opLog: result.opLog,
+        mergeQueue: store.getMergeQueue(),
+      });
+      res.json({ ...result, mergeQueue: store.getMergeQueue() });
     } catch (err) {
       res.status(400).json({ error: err instanceof Error ? err.message : 'Conflict resolution failed.' });
     }
@@ -446,8 +496,13 @@ async function startServer() {
     try {
       const { actor } = (req.body ?? {}) as { actor?: string };
       const result = store.undoOperation(req.params.opId, String(actor || 'Collaborator'));
-      broadcast({ type: 'graph:updated', changeNodes: result.changeNodes, opLog: result.opLog });
-      res.json(result);
+      broadcast({
+        type: 'graph:updated',
+        changeNodes: result.changeNodes,
+        opLog: result.opLog,
+        mergeQueue: store.getMergeQueue(),
+      });
+      res.json({ ...result, mergeQueue: store.getMergeQueue() });
     } catch (err) {
       res.status(400).json({ error: err instanceof Error ? err.message : 'Undo failed.' });
     }
@@ -455,15 +510,64 @@ async function startServer() {
 
   app.post('/api/graph/stacks/:stackId/reverify', (req, res) => {
     const result = store.reverifyChangeStack(req.params.stackId);
-    broadcast({ type: 'graph:updated', changeNodes: result.changeNodes, opLog: result.opLog });
-    res.json(result);
+    broadcast({
+      type: 'graph:updated',
+      changeNodes: result.changeNodes,
+      opLog: result.opLog,
+      mergeQueue: store.getMergeQueue(),
+    });
+    res.json({ ...result, mergeQueue: store.getMergeQueue() });
+  });
+
+  app.post('/api/graph/stacks/:stackId/enqueue', (req, res) => {
+    try {
+      const { nodeIds, actor } = (req.body ?? {}) as { nodeIds?: string[]; actor?: string };
+      const result = store.enqueueMergeBatch(req.params.stackId, nodeIds, actor || 'Collaborator');
+      broadcast({
+        type: 'graph:updated',
+        changeNodes: result.changeNodes,
+        opLog: result.opLog,
+        mergeQueue: result.mergeQueue,
+      });
+      res.status(201).json(result);
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Enqueue failed.' });
+    }
+  });
+
+  app.post('/api/graph/queue/:batchId/run', (req, res) => {
+    try {
+      const { simulateFailIndex, actor } = (req.body ?? {}) as {
+        simulateFailIndex?: number;
+        actor?: string;
+      };
+      const result = store.runMergeQueueBatch(
+        req.params.batchId,
+        typeof simulateFailIndex === 'number' ? simulateFailIndex : undefined,
+        actor || 'Merge Queue Engine'
+      );
+      broadcast({
+        type: 'graph:updated',
+        changeNodes: result.changeNodes,
+        opLog: result.opLog,
+        mergeQueue: result.mergeQueue,
+      });
+      res.json(result);
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Merge queue execution failed.' });
+    }
   });
 
   app.post('/api/graph/stacks/:stackId/land', (req, res) => {
     try {
       const { nodeId, actor } = (req.body ?? {}) as { nodeId?: string; actor?: string };
       const result = store.landChangePrefix(req.params.stackId, nodeId, actor || 'Maintainer');
-      broadcast({ type: 'graph:updated', changeNodes: result.changeNodes, opLog: result.opLog });
+      broadcast({
+        type: 'graph:updated',
+        changeNodes: result.changeNodes,
+        opLog: result.opLog,
+        mergeQueue: result.mergeQueue,
+      });
       res.json(result);
     } catch (err) {
       res.status(400).json({ error: err instanceof Error ? err.message : 'Landing failed.' });
@@ -482,8 +586,13 @@ async function startServer() {
         plan.stackTitle,
         plan.nodes.map((n) => ({ ...n, authorKind: 'agent' as const }))
       );
-      broadcast({ type: 'graph:updated', changeNodes: result.changeNodes, opLog: result.opLog });
-      res.status(201).json({ stackTitle: plan.stackTitle, ...result });
+      broadcast({
+        type: 'graph:updated',
+        changeNodes: result.changeNodes,
+        opLog: result.opLog,
+        mergeQueue: store.getMergeQueue(),
+      });
+      res.status(201).json({ stackTitle: plan.stackTitle, ...result, mergeQueue: store.getMergeQueue() });
     } catch (err) {
       console.error('AI plan-stack error:', err);
       res.status(500).json({ error: err instanceof Error ? err.message : 'Stack planning failed.' });
@@ -508,8 +617,13 @@ async function startServer() {
         })),
       });
       const result = store.applyAIGraphVerification(audit.verdicts);
-      broadcast({ type: 'graph:updated', changeNodes: result.changeNodes, opLog: result.opLog });
-      res.json({ summary: audit.summary, ...result });
+      broadcast({
+        type: 'graph:updated',
+        changeNodes: result.changeNodes,
+        opLog: result.opLog,
+        mergeQueue: store.getMergeQueue(),
+      });
+      res.json({ summary: audit.summary, ...result, mergeQueue: store.getMergeQueue() });
     } catch (err) {
       console.error('AI verify-graph error:', err);
       res.status(500).json({ error: err instanceof Error ? err.message : 'Graph verification failed.' });

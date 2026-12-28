@@ -17,6 +17,7 @@ import type {
   ChangeNode,
   DiagramDoc,
   DiagramType,
+  MergeQueueBatch,
   OperationLogEntry,
   PullRequest,
   ServerStateSnapshot,
@@ -63,6 +64,7 @@ export default function App() {
   const [pullRequests, setPullRequests] = useState<PullRequest[]>([]);
   const [changeNodes, setChangeNodes] = useState<ChangeNode[]>([]);
   const [opLog, setOpLog] = useState<OperationLogEntry[]>([]);
+  const [mergeQueue, setMergeQueue] = useState<MergeQueueBatch[]>([]);
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
 
@@ -128,6 +130,7 @@ export default function App() {
       setPullRequests(data.pullRequests);
       setChangeNodes(Array.isArray(data.changeNodes) ? data.changeNodes : []);
       setOpLog(Array.isArray(data.opLog) ? data.opLog : []);
+      setMergeQueue(Array.isArray(data.mergeQueue) ? data.mergeQueue : []);
       if (data.diagrams.length > 0) {
         const first = data.diagrams[0];
         setActiveDiagramId(first.id);
@@ -234,6 +237,7 @@ export default function App() {
       } else if (msg.type === 'graph:updated') {
         setChangeNodes(msg.changeNodes);
         if (Array.isArray(msg.opLog)) setOpLog(msg.opLog);
+        if (Array.isArray(msg.mergeQueue)) setMergeQueue(msg.mergeQueue);
       }
     },
     [activeDiagramId, activeBranch]
@@ -596,11 +600,13 @@ export default function App() {
         <ChangeGraphView
           changeNodes={changeNodes}
           opLog={opLog}
+          mergeQueue={mergeQueue}
           currentUser={userName}
           diagramTheme={diagramTheme}
-          onUpdateGraph={(nextNodes, nextOpLog, msg) => {
+          onUpdateGraph={(nextNodes, nextOpLog, nextMergeQueue, msg) => {
             setChangeNodes(nextNodes);
             if (Array.isArray(nextOpLog)) setOpLog(nextOpLog);
+            if (Array.isArray(nextMergeQueue)) setMergeQueue(nextMergeQueue);
             if (msg) notify(msg);
           }}
           onOpenDiagram={(diagramId) => selectDiagram(diagramId)}

@@ -7,6 +7,7 @@ import type {
   DiagramDoc,
   DiagramType,
   GitCommit,
+  MergeQueueBatch,
   OperationLogEntry,
   PRComment,
   PRStatus,
@@ -14,12 +15,17 @@ import type {
   ServerStateSnapshot,
 } from '../src/shared/types.ts';
 import {
+  addReviewCommentOnNode,
   addRevisionToNode,
+  approveChangeNode,
   buildSeedChangeNodes,
   buildSeedConflictForUi03,
+  computePatchId,
   createLayerNode,
+  executeMergeQueueBatch,
   landVerifiedPrefix,
   resolveConflictOnNode,
+  topologicalSort,
   verifyStackTopologically,
 } from './changeGraph.ts';
 
@@ -492,7 +498,7 @@ Diagram "1" o-- "many" PullRequest : governs
   ];
 
   const changeNodes = buildSeedChangeNodes();
-  return { diagrams, pullRequests, changeNodes, opLog: buildSeedOpLog(changeNodes) };
+  return { diagrams, pullRequests, changeNodes, opLog: buildSeedOpLog(changeNodes), mergeQueue: [] };
 }
 
 function buildBpmSampleDiagram(timestamp: string): DiagramDoc {
@@ -600,6 +606,32 @@ class PineRungStore {
           if (!Array.isArray(parsed.opLog) || parsed.opLog.length === 0) {
             parsed.opLog = buildSeedOpLog(parsed.changeNodes);
             dirty = true;
+          }
+          if (!Array.isArray(parsed.mergeQueue)) {
+            parsed.mergeQueue = [];
+            dirty = true;
+          }
+          // Backfill patchId, approvals, reviewComments, and interdiff anchors on existing changeNodes
+          const seedNodes = buildSeedChangeNodes();
+          for (const node of parsed.changeNodes) {
+            const seedMatch = seedNodes.find((s) => s.id === node.id);
+            if (!node.patchId) {
+              node.patchId = computePatchId(node.baseSource, node.headSource);
+              dirty = true;
+            }
+            if (!Array.isArray(node.approvals)) {
+              node.approvals = seedMatch?.approvals ?? [];
+              dirty = true;
+            }
+            if (!Array.isArray(node.reviewComments)) {
+              node.reviewComments = seedMatch?.reviewComments ?? [];
+              dirty = true;
+            }
+            if (seedMatch?.lastReviewedSource && !node.lastReviewedSource) {
+              node.lastReviewedRev = seedMatch.lastReviewedRev;
+              node.lastReviewedSource = seedMatch.lastReviewedSource;
+              dirty = true;
+            }
           }
           if (dirty) this.save(parsed);
           return parsed;
@@ -1048,17 +1080,159 @@ class PineRungStore {
     return { changeNodes: this.state.changeNodes, opLog: this.getOpLog() };
   }
 
+  getMergeQueue(): MergeQueueBatch[] {
+    if (!Array.isArray(this.state.mergeQueue)) {
+      this.state.mergeQueue = [];
+    }
+    return this.state.mergeQueue;
+  }
+
+  approveNode(
+    nodeId: string,
+    reviewer: string
+  ): { changeNodes: ChangeNode[]; opLog: OperationLogEntry[]; mergeQueue: MergeQueueBatch[] } {
+    const target = this.state.changeNodes.find((n) => n.id === nodeId);
+    const snapshotBefore = cloneNodes(this.state.changeNodes);
+    approveChangeNode(this.state.changeNodes, nodeId, reviewer);
+    this.recordOp(
+      'approve',
+      `Approbation enregistrée sur ${target?.changeId ?? nodeId} (@r${target?.revision ?? '?'}, patch #${(target?.patchId ?? '').slice(0, 7)})`,
+      reviewer,
+      'human',
+      snapshotBefore
+    );
+    this.version++;
+    this.save();
+    return {
+      changeNodes: this.state.changeNodes,
+      opLog: this.getOpLog(),
+      mergeQueue: this.getMergeQueue(),
+    };
+  }
+
+  addNodeComment(
+    nodeId: string,
+    author: string,
+    body: string
+  ): { changeNodes: ChangeNode[]; opLog: OperationLogEntry[]; mergeQueue: MergeQueueBatch[] } {
+    addReviewCommentOnNode(this.state.changeNodes, nodeId, author, body);
+    this.version++;
+    this.save();
+    return {
+      changeNodes: this.state.changeNodes,
+      opLog: this.getOpLog(),
+      mergeQueue: this.getMergeQueue(),
+    };
+  }
+
+  enqueueMergeBatch(
+    stackId: string,
+    nodeIds?: string[],
+    actor = 'Collaborator'
+  ): { batch: MergeQueueBatch; changeNodes: ChangeNode[]; opLog: OperationLogEntry[]; mergeQueue: MergeQueueBatch[] } {
+    const stackNodes = this.state.changeNodes.filter((n) => n.stackId === stackId);
+    if (stackNodes.length === 0) throw new Error('Stack introuvable.');
+    const candidates = (
+      Array.isArray(nodeIds) && nodeIds.length > 0
+        ? stackNodes.filter((n) => nodeIds.includes(n.id))
+        : stackNodes.filter((n) => n.status !== 'landed')
+    );
+    if (candidates.length === 0) {
+      throw new Error('Aucun nœud non atterri à ajouter dans la file de fusion.');
+    }
+    const ordered = topologicalSort(candidates);
+    const now = new Date().toISOString();
+    const batch: MergeQueueBatch = {
+      id: `mq-${makeSha(`${stackId}-${Date.now()}`).slice(0, 7)}`,
+      stackId,
+      stackTitle: stackNodes[0].stackTitle,
+      nodeIds: ordered.map((n) => n.id),
+      changeIds: ordered.map((n) => n.changeId),
+      status: 'queued',
+      results: ordered.map((n) => ({
+        nodeId: n.id,
+        changeId: n.changeId,
+        title: n.title,
+        status: 'pending',
+        detail: 'En attente de validation atomique.',
+      })),
+      summary: `${ordered.length} maillon(s) en file comme une unité indivisible.`,
+      actor,
+      createdAt: now,
+      updatedAt: now,
+    };
+    const snapshotBefore = cloneNodes(this.state.changeNodes);
+    this.state.mergeQueue = [batch, ...this.getMergeQueue()].slice(0, 20);
+    this.recordOp(
+      'enqueue',
+      `Lot ${batch.id} ajouté en file de fusion (${batch.changeIds.join(' → ')}).`,
+      actor,
+      'human',
+      snapshotBefore
+    );
+    this.version++;
+    this.save();
+    return {
+      batch,
+      changeNodes: this.state.changeNodes,
+      opLog: this.getOpLog(),
+      mergeQueue: this.getMergeQueue(),
+    };
+  }
+
+  runMergeQueueBatch(
+    batchId: string,
+    simulateFailIndex?: number,
+    actor = 'Merge Queue Engine'
+  ): {
+    batch: MergeQueueBatch;
+    mergedCount: number;
+    ejectedCount: number;
+    rebasedCount: number;
+    preservedApprovals: number;
+    changeNodes: ChangeNode[];
+    opLog: OperationLogEntry[];
+    mergeQueue: MergeQueueBatch[];
+  } {
+    const batch = this.getMergeQueue().find((b) => b.id === batchId);
+    if (!batch) throw new Error('Lot introuvable dans la file de fusion.');
+    const snapshotBefore = cloneNodes(this.state.changeNodes);
+    const outcome = executeMergeQueueBatch(this.state.changeNodes, batch, { simulateFailIndex });
+    this.recordOp(
+      'merge_queue',
+      `File ${batch.id} exécutée : ${outcome.mergedCount} fusionné(s), ${outcome.ejectedCount} éjecté(s), ${outcome.preservedApprovals} approbation(s) préservée(s).`,
+      actor,
+      'agent',
+      snapshotBefore
+    );
+    this.version++;
+    this.save();
+    return {
+      ...outcome,
+      changeNodes: this.state.changeNodes,
+      opLog: this.getOpLog(),
+      mergeQueue: this.getMergeQueue(),
+    };
+  }
+
   landChangePrefix(
     stackId: string,
     nodeId?: string,
     actor = 'Maintainer'
-  ): { landedCount: number; changeNodes: ChangeNode[]; opLog: OperationLogEntry[] } {
+  ): {
+    landedCount: number;
+    rebasedCount: number;
+    preservedApprovals: number;
+    changeNodes: ChangeNode[];
+    opLog: OperationLogEntry[];
+    mergeQueue: MergeQueueBatch[];
+  } {
     const snapshotBefore = cloneNodes(this.state.changeNodes);
     const res = landVerifiedPrefix(this.state.changeNodes, stackId, nodeId);
     if (res.landedCount > 0) {
       this.recordOp(
         'land',
-        `${res.landedCount} nœud(s) vérifié(s) atterri(s) atomiquement (${stackId}).`,
+        `${res.landedCount} nœud(s) atterri(s) · ${res.rebasedCount} rebasé(s) atomiquement · ${res.preservedApprovals} approbation(s) préservée(s).`,
         actor,
         'human',
         snapshotBefore
@@ -1066,7 +1240,14 @@ class PineRungStore {
     }
     this.version++;
     this.save();
-    return { landedCount: res.landedCount, changeNodes: res.nodes, opLog: this.getOpLog() };
+    return {
+      landedCount: res.landedCount,
+      rebasedCount: res.rebasedCount,
+      preservedApprovals: res.preservedApprovals,
+      changeNodes: res.nodes,
+      opLog: this.getOpLog(),
+      mergeQueue: this.getMergeQueue(),
+    };
   }
 
   addChangeStack(

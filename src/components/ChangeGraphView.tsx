@@ -9,7 +9,10 @@ import {
   GitMerge,
   History,
   Layers,
+  ListChecks,
   Loader2,
+  MessageSquare,
+  Play,
   RefreshCw,
   RotateCcw,
   ShieldCheck,
@@ -20,6 +23,7 @@ import {
 import type {
   ChangeLayer,
   ChangeNode,
+  MergeQueueBatch,
   OperationLogEntry,
   VerificationStatus,
 } from '../shared/types.ts';
@@ -29,11 +33,13 @@ import { renderPlantUML, type DiagramThemeKey } from '../lib/plantuml/index.ts';
 interface ChangeGraphViewProps {
   changeNodes: ChangeNode[];
   opLog: OperationLogEntry[];
+  mergeQueue: MergeQueueBatch[];
   currentUser: string;
   diagramTheme: DiagramThemeKey;
   onUpdateGraph: (
     nextNodes: ChangeNode[],
     nextOpLog?: OperationLogEntry[],
+    nextMergeQueue?: MergeQueueBatch[],
     toastMsg?: string
   ) => void;
   onOpenDiagram: (diagramId: string) => void;
@@ -80,6 +86,10 @@ const OP_ACTION_LABEL: Record<OperationLogEntry['action'], string> = {
   ai_audit: 'audit-ia',
   plan_stack: 'plan-stack',
   resolve_conflict: 'resolve',
+  approve: 'approve',
+  rebase: 'rebase',
+  enqueue: 'enqueue',
+  merge_queue: 'merge-queue',
   land: 'land',
   undo: 'op undo',
 };
@@ -94,6 +104,7 @@ const JJ_PARITY_COMMANDS = [
 export function ChangeGraphView({
   changeNodes,
   opLog,
+  mergeQueue,
   currentUser,
   diagramTheme,
   onUpdateGraph,
@@ -129,9 +140,10 @@ export function ChangeGraphView({
     [activeStack, selectedNodeId]
   );
 
-  const [canvasView, setCanvasView] = useState<'dag' | 'oplog'>('dag');
-  const [inspectorTab, setInspectorTab] = useState<'diff' | 'svg' | 'revisions'>('diff');
+  const [canvasView, setCanvasView] = useState<'dag' | 'queue' | 'oplog'>('dag');
+  const [inspectorTab, setInspectorTab] = useState<'diff' | 'interdiff' | 'review' | 'svg' | 'revisions'>('diff');
   const [planInput, setPlanInput] = useState('');
+  const [commentInput, setCommentInput] = useState('');
   const [busy, setBusy] = useState<string | null>(null);
   const [auditSummary, setAuditSummary] = useState<string | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
@@ -191,6 +203,11 @@ export function ChangeGraphView({
     [selectedNode]
   );
   const stats = useMemo(() => diffStats(diffLines), [diffLines]);
+  const interdiffLines = useMemo(() => {
+    if (!selectedNode || !selectedNode.lastReviewedSource) return [];
+    return computeLineDiff(selectedNode.lastReviewedSource, selectedNode.headSource);
+  }, [selectedNode]);
+  const interdiffStats = useMemo(() => diffStats(interdiffLines), [interdiffLines]);
   const previewSvg = useMemo(
     () => (selectedNode && inspectorTab === 'svg' ? renderPlantUML(selectedNode.headSource, diagramTheme) : null),
     [selectedNode, inspectorTab, diagramTheme]
@@ -219,7 +236,7 @@ export function ChangeGraphView({
       });
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || 'Échec de planification de la stack.');
-      onUpdateGraph(data.changeNodes, data.opLog, `Stack générée : ${data.stackTitle}`);
+      onUpdateGraph(data.changeNodes, data.opLog, data.mergeQueue, `Stack générée : ${data.stackTitle}`);
       const firstNew = (data.changeNodes as ChangeNode[])[0];
       if (firstNew) {
         setActiveStackId(firstNew.stackId);
@@ -236,7 +253,7 @@ export function ChangeGraphView({
       const res = await fetch(`/api/graph/stacks/${activeStack.id}/reverify`, { method: 'POST' });
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || 'Échec de re-vérification.');
-      onUpdateGraph(data.changeNodes, data.opLog, 'Stack re-vérifiée topologiquement.');
+      onUpdateGraph(data.changeNodes, data.opLog, data.mergeQueue, 'Stack re-vérifiée topologiquement.');
     });
   };
 
@@ -247,7 +264,7 @@ export function ChangeGraphView({
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || 'Échec de l’audit IA.');
       setAuditSummary(data.summary);
-      onUpdateGraph(data.changeNodes, data.opLog, 'Audit de cohérence inter-couches terminé.');
+      onUpdateGraph(data.changeNodes, data.opLog, data.mergeQueue, 'Audit de cohérence inter-couches terminé.');
     });
   };
 
@@ -264,10 +281,73 @@ export function ChangeGraphView({
       onUpdateGraph(
         data.changeNodes,
         data.opLog,
+        data.mergeQueue,
         data.landedCount > 0
-          ? `${data.landedCount} nœud(s) vérifié(s) atterri(s) atomiquement.`
+          ? `${data.landedCount} atterri(s) · ${data.rebasedCount ?? 0} rebasé(s) · ${data.preservedApprovals ?? 0} approbation(s) préservée(s).`
           : 'Aucun nouveau nœud vérifié prêt à atterrir.'
       );
+    });
+  };
+
+  const handleApproveNode = async (nodeId: string) => {
+    await runAction(`approve-${nodeId}`, async () => {
+      const res = await fetch(`/api/graph/nodes/${nodeId}/approve`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ reviewer: currentUser }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || 'Échec de l’approbation.');
+      onUpdateGraph(
+        data.changeNodes,
+        data.opLog,
+        data.mergeQueue,
+        'Approbation ancrée au Change ID (préservée après rebase si patch-id inchangé).'
+      );
+    });
+  };
+
+  const handleAddComment = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!selectedNode || !commentInput.trim()) return;
+    await runAction('comment', async () => {
+      const res = await fetch(`/api/graph/nodes/${selectedNode.id}/comments`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ author: currentUser, body: commentInput.trim() }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || 'Impossible d’ajouter le commentaire.');
+      setCommentInput('');
+      onUpdateGraph(data.changeNodes, data.opLog, data.mergeQueue, 'Commentaire ancré au Change ID.');
+    });
+  };
+
+  const handleEnqueueStack = async () => {
+    if (!activeStack) return;
+    await runAction('enqueue', async () => {
+      const res = await fetch(`/api/graph/stacks/${activeStack.id}/enqueue`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ actor: currentUser }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || 'Impossible d’ajouter la stack à la file.');
+      setCanvasView('queue');
+      onUpdateGraph(data.changeNodes, data.opLog, data.mergeQueue, `Lot ${data.batch.id} ajouté à la Merge Queue.`);
+    });
+  };
+
+  const handleRunQueueBatch = async (batchId: string, simulateFailIndex?: number) => {
+    await runAction(`run-${batchId}`, async () => {
+      const res = await fetch(`/api/graph/queue/${batchId}/run`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ simulateFailIndex, actor: currentUser }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || 'Erreur lors de l’exécution de la file.');
+      onUpdateGraph(data.changeNodes, data.opLog, data.mergeQueue, data.batch.summary);
     });
   };
 
@@ -284,7 +364,7 @@ export function ChangeGraphView({
       });
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || 'Impossible de résoudre le conflit.');
-      onUpdateGraph(data.changeNodes, data.opLog, 'Conflit résolu et enregistré en révision @.');
+      onUpdateGraph(data.changeNodes, data.opLog, data.mergeQueue, 'Conflit résolu et enregistré en révision @.');
     });
   };
 
@@ -297,7 +377,7 @@ export function ChangeGraphView({
       });
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || 'Retour arrière impossible.');
-      onUpdateGraph(data.changeNodes, data.opLog, `Retour arrière effectué avant ${opId}.`);
+      onUpdateGraph(data.changeNodes, data.opLog, data.mergeQueue, `Retour arrière effectué avant ${opId}.`);
     });
   };
 
@@ -334,6 +414,7 @@ export function ChangeGraphView({
       onUpdateGraph(
         data.changeNodes,
         data.opLog,
+        data.mergeQueue,
         `Révision @ r${selectedNode.revision + 1} enregistrée — descendants mis à jour.`
       );
     });
@@ -464,6 +545,18 @@ export function ChangeGraphView({
               </button>
               <button
                 type="button"
+                onClick={() => setCanvasView('queue')}
+                className={`flex items-center gap-1.5 px-2.5 py-1 text-xs font-medium rounded transition-colors whitespace-nowrap ${
+                  canvasView === 'queue'
+                    ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100 shadow-xs'
+                    : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
+                }`}
+              >
+                <ListChecks className="w-3.5 h-3.5" />
+                <span className="tabular-nums">Merge Queue ({mergeQueue.length})</span>
+              </button>
+              <button
+                type="button"
                 onClick={() => setCanvasView('oplog')}
                 className={`flex items-center gap-1.5 px-2.5 py-1 text-xs font-medium rounded transition-colors whitespace-nowrap ${
                   canvasView === 'oplog'
@@ -472,14 +565,14 @@ export function ChangeGraphView({
                 }`}
               >
                 <History className="w-3.5 h-3.5" />
-                <span className="tabular-nums">Op Log (.jj/op · {opLog.length})</span>
+                <span className="tabular-nums">Op Log ({opLog.length})</span>
               </button>
             </div>
 
             <div className="text-[11.5px] text-slate-500 dark:text-slate-400 flex flex-wrap items-center gap-1.5">
-              <span className="font-mono text-slate-700 dark:text-slate-300">.jj / .git colocalisé</span>
+              <span className="font-mono text-slate-700 dark:text-slate-300">.jj / .git</span>
               <span aria-hidden="true">·</span>
-              <span>Copie de travail = commit <code className="font-mono">@</code></span>
+              <span>Change ID stable</span>
               <span aria-hidden="true">·</span>
               <span className={`font-mono tabular-nums ${unresolvedConflictTotal > 0 ? 'text-rose-700 dark:text-rose-400 font-semibold' : 'text-emerald-700 dark:text-emerald-400'}`}>
                 {unresolvedConflictTotal} conflit(s) embarqué(s)
@@ -487,7 +580,127 @@ export function ChangeGraphView({
             </div>
           </div>
 
-          {canvasView === 'oplog' ? (
+          {canvasView === 'queue' ? (
+            <div className="space-y-4">
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <p className="text-xs text-slate-600 dark:text-slate-400 leading-relaxed max-w-xl">
+                  Une stack ou un sous-ensemble entre dans la file comme une unité indivisible. Si un maillon échoue aux tests, lui et ses dépendants sont éjectés proprement sans polluer <code className="font-mono">main</code>.
+                </p>
+                {activeStack && (
+                  <button
+                    type="button"
+                    disabled={busy !== null}
+                    onClick={handleEnqueueStack}
+                    className="shrink-0 flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-white bg-pine-600 hover:bg-pine-700 rounded-md transition-colors disabled:opacity-50 whitespace-nowrap"
+                  >
+                    <ListChecks className="w-3.5 h-3.5" />
+                    <span>Enfiler la stack active</span>
+                  </button>
+                )}
+              </div>
+
+              {mergeQueue.length === 0 ? (
+                <div className="border border-dashed border-slate-300 dark:border-slate-700 rounded-lg p-8 text-center text-xs text-slate-500 dark:text-slate-400">
+                  Aucun lot dans la file de fusion. Cliquez sur « Enfiler la stack active » pour regrouper les maillons non atterris.
+                </div>
+              ) : (
+                <div className="space-y-3">
+                  {mergeQueue.map((batch) => (
+                    <div
+                      key={batch.id}
+                      className="border border-slate-200 dark:border-slate-800 rounded-lg bg-white dark:bg-[#141a1d] p-4 space-y-3"
+                    >
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div className="text-xs font-mono flex flex-wrap items-center gap-2">
+                          <span className="font-semibold text-slate-900 dark:text-slate-100">{batch.id}</span>
+                          <span aria-hidden="true" className="text-slate-300 dark:text-slate-700">·</span>
+                          <span className="font-sans font-medium text-slate-700 dark:text-slate-300">{batch.stackTitle}</span>
+                          <span aria-hidden="true" className="text-slate-300 dark:text-slate-700">·</span>
+                          <span
+                            className={`font-semibold ${
+                              batch.status === 'merged'
+                                ? 'text-emerald-700 dark:text-emerald-400'
+                                : batch.status === 'partially_ejected'
+                                ? 'text-amber-700 dark:text-amber-400'
+                                : batch.status === 'ejected'
+                                ? 'text-rose-700 dark:text-rose-400'
+                                : 'text-slate-600 dark:text-slate-400'
+                            }`}
+                          >
+                            {batch.status === 'merged'
+                              ? 'Fusionné'
+                              : batch.status === 'partially_ejected'
+                              ? 'Éjection partielle'
+                              : batch.status === 'ejected'
+                              ? 'Éjecté'
+                              : 'En attente'}
+                          </span>
+                        </div>
+
+                        {batch.status === 'queued' && (
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <button
+                              type="button"
+                              disabled={busy !== null}
+                              onClick={() => handleRunQueueBatch(batch.id)}
+                              className="flex items-center gap-1 px-2.5 py-1 text-xs font-semibold text-white bg-pine-600 hover:bg-pine-700 rounded disabled:opacity-50 whitespace-nowrap"
+                            >
+                              <Play className="w-3 h-3" />
+                              <span>Exécuter</span>
+                            </button>
+                            {batch.changeIds.length >= 2 && (
+                              <button
+                                type="button"
+                                disabled={busy !== null}
+                                onClick={() => handleRunQueueBatch(batch.id, Math.min(2, batch.changeIds.length - 1))}
+                                className="px-2.5 py-1 text-xs font-medium text-amber-800 dark:text-amber-300 border border-amber-300 dark:border-amber-800 bg-amber-50/70 dark:bg-amber-950/30 rounded hover:bg-amber-100 disabled:opacity-50 whitespace-nowrap"
+                              >
+                                Simuler échec maillon #{Math.min(3, batch.changeIds.length)}
+                              </button>
+                            )}
+                          </div>
+                        )}
+                      </div>
+
+                      <div className="text-xs text-slate-600 dark:text-slate-300">{batch.summary}</div>
+
+                      <div className="border border-slate-200 dark:border-slate-800 rounded-md divide-y divide-slate-100 dark:divide-slate-800">
+                        {batch.results.map((r, i) => (
+                          <div key={r.nodeId} className="px-3 py-2 flex items-start justify-between gap-3 text-xs">
+                            <div className="min-w-0">
+                              <div className="font-mono text-[11px] font-semibold text-slate-800 dark:text-slate-200">
+                                #{i + 1} · {r.changeId} · <span className="font-sans font-medium">{r.title}</span>
+                              </div>
+                              <div className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">{r.detail}</div>
+                            </div>
+                            <span
+                              className={`shrink-0 font-mono text-[10.5px] font-semibold ${
+                                r.status === 'passed'
+                                  ? 'text-emerald-700 dark:text-emerald-400'
+                                  : r.status === 'failed'
+                                  ? 'text-rose-700 dark:text-rose-400'
+                                  : r.status === 'ejected'
+                                  ? 'text-amber-700 dark:text-amber-400'
+                                  : 'text-slate-500'
+                              }`}
+                            >
+                              {r.status === 'passed'
+                                ? 'MERGED'
+                                : r.status === 'failed'
+                                ? 'FAIL'
+                                : r.status === 'ejected'
+                                ? 'EJECTED'
+                                : 'QUEUED'}
+                            </span>
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          ) : canvasView === 'oplog' ? (
             <div className="space-y-4">
               <p className="text-xs text-slate-600 dark:text-slate-400 leading-relaxed">
                 Chaque mutation agent ou humaine capture un instantané complet du graphe avant exécution. Annulez n’importe quelle opération en un clic (<code className="font-mono">jj op undo</code>) sans casser l’historique Git.
@@ -637,10 +850,22 @@ export function ChangeGraphView({
                               <span className="whitespace-nowrap">{LAYER_LABEL[node.layer]}</span>
                             </div>
 
-                            <div className="mt-2 pt-2 border-t border-slate-100 dark:border-slate-800/80 flex items-center justify-between text-[10.5px] font-mono text-slate-500">
-                              <span>hash #{node.contentHash.slice(0, 7)}</span>
+                            <div className="mt-2 pt-2 border-t border-slate-100 dark:border-slate-800/80 flex flex-wrap items-center justify-between gap-1 text-[10.5px] font-mono text-slate-500">
                               <span>
-                                {node.parentIds.length === 0
+                                patch #{(node.patchId ?? node.contentHash).slice(0, 7)}
+                                {(node.approvals?.filter((a) => a.preserved).length ?? 0) > 0 && (
+                                  <span className="text-emerald-700 dark:text-emerald-400 ml-1.5">
+                                    · ✓ {node.approvals!.filter((a) => a.preserved).length}
+                                  </span>
+                                )}
+                                {(node.reviewComments?.length ?? 0) > 0 && (
+                                  <span className="ml-1.5">· {node.reviewComments!.length} com.</span>
+                                )}
+                              </span>
+                              <span>
+                                {node.rebasedFromMainAt
+                                  ? 'rebasé sur main'
+                                  : node.parentIds.length === 0
                                   ? 'ROOT'
                                   : `dépend de ${node.parentIds
                                       .map((pid) => activeStack.nodes.find((x) => x.id === pid)?.changeId.replace('CHG-', '') ?? pid)
@@ -700,7 +925,7 @@ export function ChangeGraphView({
               <div className="space-y-2">
                 <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-500 dark:text-slate-400">
                   <span className="font-mono font-semibold text-slate-700 dark:text-slate-300">
-                    {selectedNode.changeId} · r{selectedNode.revision} · #{selectedNode.contentHash.slice(0, 7)}
+                    {selectedNode.changeId} · @r{selectedNode.revision} · patch #{(selectedNode.patchId ?? selectedNode.contentHash).slice(0, 7)}
                   </span>
                   <span>{LAYER_LABEL[selectedNode.layer]}</span>
                 </div>
@@ -715,7 +940,7 @@ export function ChangeGraphView({
                   <button
                     type="button"
                     onClick={() => onOpenDiagram(selectedNode.diagramId)}
-                    className="px-2.5 py-1 text-xs font-medium text-slate-700 dark:text-slate-200 border border-slate-200 dark:border-slate-700 rounded-md hover:bg-slate-50 dark:hover:bg-slate-800"
+                    className="px-2.5 py-1 text-xs font-medium text-slate-700 dark:text-slate-200 border border-slate-200 dark:border-slate-700 rounded-md hover:bg-slate-50 dark:hover:bg-slate-800 whitespace-nowrap"
                   >
                     Ouvrir dans Studio
                   </button>
@@ -723,8 +948,16 @@ export function ChangeGraphView({
                     <>
                       <button
                         type="button"
+                        disabled={busy !== null}
+                        onClick={() => handleApproveNode(selectedNode.id)}
+                        className="px-2.5 py-1 text-xs font-medium text-emerald-800 dark:text-emerald-200 border border-emerald-300 dark:border-emerald-800 bg-emerald-50/70 dark:bg-emerald-950/30 rounded-md hover:bg-emerald-100 disabled:opacity-50 whitespace-nowrap"
+                      >
+                        Approuver
+                      </button>
+                      <button
+                        type="button"
                         onClick={openRevEditor}
-                        className="px-2.5 py-1 text-xs font-medium text-amber-800 dark:text-amber-300 border border-amber-200 dark:border-amber-800 rounded-md hover:bg-amber-50 dark:hover:bg-amber-950/40"
+                        className="px-2.5 py-1 text-xs font-medium text-amber-800 dark:text-amber-300 border border-amber-200 dark:border-amber-800 rounded-md hover:bg-amber-50 dark:hover:bg-amber-950/40 whitespace-nowrap"
                       >
                         Nouvelle révision (r{selectedNode.revision + 1})
                       </button>
@@ -732,7 +965,7 @@ export function ChangeGraphView({
                         type="button"
                         disabled={busy !== null}
                         onClick={() => handleLand(selectedNode.id)}
-                        className="px-2.5 py-1 text-xs font-semibold text-white bg-pine-600 hover:bg-pine-700 rounded-md disabled:opacity-50"
+                        className="px-2.5 py-1 text-xs font-semibold text-white bg-pine-600 hover:bg-pine-700 rounded-md disabled:opacity-50 whitespace-nowrap"
                       >
                         Atterrir ce nœud
                       </button>
@@ -888,12 +1121,22 @@ export function ChangeGraphView({
 
               {/* Segmented Tabs */}
               <div className="space-y-3">
-                <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center justify-between gap-2 overflow-x-auto">
                   <div className="flex items-center gap-1 p-0.5 bg-slate-100 dark:bg-slate-900 rounded-md">
                     {(
                       [
                         { id: 'diff', label: `Diff (+${stats.additions}/-${stats.deletions})` },
-                        { id: 'svg', label: 'Aperçu SVG' },
+                        {
+                          id: 'interdiff',
+                          label: selectedNode.lastReviewedRev
+                            ? `Interdiff (r${selectedNode.lastReviewedRev}→@r${selectedNode.revision})`
+                            : 'Interdiff',
+                        },
+                        {
+                          id: 'review',
+                          label: `Revue (${(selectedNode.approvals?.length ?? 0) + (selectedNode.reviewComments?.length ?? 0)})`,
+                        },
+                        { id: 'svg', label: 'SVG' },
                         { id: 'revisions', label: `Révisions (${selectedNode.revisions.length})` },
                       ] as const
                     ).map((t) => (
@@ -901,7 +1144,7 @@ export function ChangeGraphView({
                         key={t.id}
                         type="button"
                         onClick={() => setInspectorTab(t.id)}
-                        className={`px-2.5 py-1 text-xs font-medium rounded transition-colors whitespace-nowrap ${
+                        className={`px-2 py-1 text-[11.5px] font-medium rounded transition-colors whitespace-nowrap ${
                           inspectorTab === t.id
                             ? 'bg-white dark:bg-slate-800 text-slate-900 dark:text-slate-100 shadow-xs'
                             : 'text-slate-500 dark:text-slate-400'
@@ -932,6 +1175,110 @@ export function ChangeGraphView({
                         <span className="pr-3 whitespace-pre">{ln.content || ' '}</span>
                       </div>
                     ))}
+                  </div>
+                )}
+
+                {inspectorTab === 'interdiff' && (
+                  <div className="space-y-2">
+                    {!selectedNode.lastReviewedSource ? (
+                      <div className="border border-slate-200 dark:border-slate-800 rounded-lg p-4 text-xs text-slate-500 dark:text-slate-400">
+                        Aucune relecture humaine enregistrée sur ce <code className="font-mono">Change ID</code>. Cliquez sur <strong>Approuver</strong> pour fixer un point de référence d’interdiff.
+                      </div>
+                    ) : interdiffStats.additions === 0 && interdiffStats.deletions === 0 ? (
+                      <div className="border border-emerald-200 dark:border-emerald-900/70 bg-emerald-50/40 dark:bg-emerald-950/20 rounded-lg p-4 text-xs text-emerald-800 dark:text-emerald-200">
+                        Aucun changement depuis la dernière relecture humaine (<code className="font-mono">r{selectedNode.lastReviewedRev}</code>, patch <code className="font-mono">#{(selectedNode.patchId ?? '').slice(0, 7)}</code>). Les approbations sont préservées.
+                      </div>
+                    ) : (
+                      <>
+                        <div className="text-[11px] text-slate-500 dark:text-slate-400 font-mono">
+                          Delta depuis la dernière revue humaine (r{selectedNode.lastReviewedRev} → @r{selectedNode.revision}) : +{interdiffStats.additions}/-{interdiffStats.deletions}
+                        </div>
+                        <div className="border border-slate-200 dark:border-slate-800 rounded-lg overflow-x-auto font-mono text-[11.5px] leading-[20px]">
+                          {interdiffLines.map((ln, idx) => (
+                            <div
+                              key={idx}
+                              className={`flex min-w-max ${
+                                ln.type === 'add'
+                                  ? 'bg-emerald-50/90 dark:bg-emerald-950/35 text-emerald-950 dark:text-emerald-200'
+                                  : ln.type === 'remove'
+                                  ? 'bg-rose-50/90 dark:bg-rose-950/35 text-rose-950 dark:text-rose-200'
+                                  : 'text-slate-600 dark:text-slate-400'
+                              }`}
+                            >
+                              <span className="w-6 shrink-0 text-center select-none opacity-65">
+                                {ln.type === 'add' ? '+' : ln.type === 'remove' ? '-' : ' '}
+                              </span>
+                              <span className="pr-3 whitespace-pre">{ln.content || ' '}</span>
+                            </div>
+                          ))}
+                        </div>
+                      </>
+                    )}
+                  </div>
+                )}
+
+                {inspectorTab === 'review' && (
+                  <div className="space-y-3">
+                    <div className="border border-slate-200 dark:border-slate-800 rounded-lg divide-y divide-slate-100 dark:divide-slate-800">
+                      <div className="px-3.5 py-2 text-[11px] font-semibold text-slate-700 dark:text-slate-300 bg-slate-50/70 dark:bg-slate-900/50">
+                        Approbations ancrées à {selectedNode.changeId}
+                      </div>
+                      {(selectedNode.approvals ?? []).length === 0 ? (
+                        <div className="px-3.5 py-3 text-xs text-slate-500">Aucune approbation pour le moment.</div>
+                      ) : (
+                        selectedNode.approvals!.map((ap) => (
+                          <div key={ap.reviewer} className="px-3.5 py-2.5 flex items-center justify-between gap-2 text-xs">
+                            <div>
+                              <div className="font-semibold text-slate-900 dark:text-slate-100">{ap.reviewer}</div>
+                              <div className="font-mono text-[10.5px] text-slate-500">
+                                r{ap.rev} · patch #{ap.patchId.slice(0, 7)}
+                              </div>
+                            </div>
+                            <span
+                              className={`text-[11px] font-medium whitespace-nowrap ${
+                                ap.preserved
+                                  ? 'text-emerald-700 dark:text-emerald-400'
+                                  : 'text-amber-700 dark:text-amber-400'
+                              }`}
+                            >
+                              {ap.preserved ? 'Préservée' : 'À re-valider (diff modifié)'}
+                            </span>
+                          </div>
+                        ))
+                      )}
+                    </div>
+
+                    <div className="border border-slate-200 dark:border-slate-800 rounded-lg divide-y divide-slate-100 dark:divide-slate-800">
+                      <div className="px-3.5 py-2 text-[11px] font-semibold text-slate-700 dark:text-slate-300 bg-slate-50/70 dark:bg-slate-900/50 flex items-center gap-1.5">
+                        <MessageSquare className="w-3 h-3" />
+                        <span>Commentaires persistants ({selectedNode.reviewComments?.length ?? 0})</span>
+                      </div>
+                      {(selectedNode.reviewComments ?? []).map((c) => (
+                        <div key={c.id} className="px-3.5 py-2.5 text-xs space-y-0.5">
+                          <div className="flex items-center justify-between text-[11px] text-slate-500">
+                            <span className="font-semibold text-slate-800 dark:text-slate-200">{c.author}</span>
+                            <span className="font-mono">r{c.rev}</span>
+                          </div>
+                          <div className="text-slate-700 dark:text-slate-300 leading-snug">{c.body}</div>
+                        </div>
+                      ))}
+                      <form onSubmit={handleAddComment} className="p-2.5 flex items-center gap-2">
+                        <input
+                          type="text"
+                          value={commentInput}
+                          onChange={(e) => setCommentInput(e.target.value)}
+                          placeholder="Ajouter un commentaire de revue sur ce Change ID..."
+                          className="flex-1 min-w-0 px-2.5 py-1.5 text-xs bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-md"
+                        />
+                        <button
+                          type="submit"
+                          disabled={busy === 'comment' || !commentInput.trim()}
+                          className="px-2.5 py-1.5 text-xs font-semibold text-white bg-pine-600 hover:bg-pine-700 rounded-md disabled:opacity-50 whitespace-nowrap"
+                        >
+                          Publier
+                        </button>
+                      </form>
+                    </div>
                   </div>
                 )}
 
