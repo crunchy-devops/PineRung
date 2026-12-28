@@ -1,0 +1,6 @@
+{
+  "name": "PineRung",
+  "description": "Collaborative PlantUML studio for AI prompt engineering, diagram-driven architecture, and git pull request reviews.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

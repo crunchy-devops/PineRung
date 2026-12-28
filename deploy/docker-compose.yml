@@ -1,0 +1,58 @@
+services:
+  postgres:
+    image: postgres:16-alpine
+    container_name: pinerung-db
+    environment:
+      POSTGRES_USER: pinerung
+      POSTGRES_PASSWORD: change_me_in_env
+      POSTGRES_DB: pinerung_meta
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+      - ./backend/schema.sql:/docker-entrypoint-initdb.d/01_schema.sql:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U pinerung -d pinerung_meta"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+    networks: [pinerung]
+
+  api:
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile.backend
+    container_name: pinerung-api
+    environment:
+      PORT: "8080"
+      PGHOST: postgres
+      PGPORT: "5432"
+      PGUSER: pinerung
+      PGPASSWORD: change_me_in_env
+      PGDATABASE: pinerung_meta
+      GEMINI_API_KEY: ${GEMINI_API_KEY}
+      GIT_REPO_ROOT: /var/lib/pinerung/repos
+    volumes:
+      - gitrepos:/var/lib/pinerung/repos
+    depends_on:
+      postgres:
+        condition: service_healthy
+    ports:
+      - "8080:8080"
+    networks: [pinerung]
+
+  web:
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile.frontend
+    container_name: pinerung-web
+    ports:
+      - "3000:80"
+    depends_on: [api]
+    networks: [pinerung]
+
+volumes:
+  pgdata:
+  gitrepos:
+
+networks:
+  pinerung:
+    driver: bridge

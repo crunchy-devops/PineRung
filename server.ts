@@ -1,0 +1,542 @@
+import 'dotenv/config';
+import express from 'express';
+import http from 'http';
+import path from 'path';
+import { WebSocket, WebSocketServer } from 'ws';
+import { createServer as createViteServer } from 'vite';
+import type { CollaboratorPresence, DiagramType, PRStatus, WSMessage } from './src/shared/types.ts';
+import {
+  compilePromptPackFromUML,
+  enrichRaciFromBPM,
+  generateUMLFromPrompt,
+  planMultiAgentStack,
+  reviewPullRequestDiff,
+  verifyChangeGraphCoherence,
+} from './server/ai.ts';
+import { store } from './server/store.ts';
+
+const PORT = Number(process.env.PORT || 3000);
+const isProd = process.env.NODE_ENV === 'production';
+
+async function startServer() {
+  const app = express();
+  app.use(express.json({ limit: '2mb' }));
+
+  const server = http.createServer(app);
+  const wss = new WebSocketServer({ server, path: '/ws' });
+
+  // Active WebSocket collaborators
+  const clients = new Map<WebSocket, CollaboratorPresence>();
+
+  const broadcast = (msg: WSMessage, exclude?: WebSocket) => {
+    const raw = JSON.stringify(msg);
+    for (const [socket] of clients.entries()) {
+      if (socket !== exclude && socket.readyState === WebSocket.OPEN) {
+        socket.send(raw);
+      }
+    }
+  };
+
+  const broadcastPresence = () => {
+    const users = Array.from(clients.values());
+    broadcast({ type: 'presence:state', users });
+  };
+
+  wss.on('connection', (ws) => {
+    const clientId = `c-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+    const colors = ['#1e6b4f', '#2563eb', '#9333ea', '#c2410c', '#0f766e', '#b45309'];
+    const initial: CollaboratorPresence = {
+      clientId,
+      name: 'Collaborator',
+      color: colors[clients.size % colors.length],
+      diagramId: '',
+      branch: 'main',
+      cursorLine: 1,
+      lastActive: Date.now(),
+    };
+    clients.set(ws, initial);
+    broadcastPresence();
+
+    ws.on('message', (data) => {
+      try {
+        const msg = JSON.parse(data.toString()) as Record<string, unknown>;
+        const presence = clients.get(ws);
+        if (!presence) return;
+
+        if (msg.type === 'presence:join') {
+          presence.name = String(msg.name || presence.name).slice(0, 32);
+          presence.diagramId = String(msg.diagramId || '');
+          presence.branch = String(msg.branch || 'main');
+          presence.cursorLine = Number(msg.cursorLine || 1);
+          presence.lastActive = Date.now();
+          broadcastPresence();
+        } else if (msg.type === 'cursor:move') {
+          presence.diagramId = String(msg.diagramId || presence.diagramId);
+          presence.branch = String(msg.branch || presence.branch);
+          presence.cursorLine = Math.max(1, Number(msg.cursorLine || 1));
+          presence.lastActive = Date.now();
+          broadcast(
+            {
+              type: 'cursor:moved',
+              clientId: presence.clientId,
+              diagramId: presence.diagramId,
+              branch: presence.branch,
+              cursorLine: presence.cursorLine,
+              name: presence.name,
+              color: presence.color,
+            },
+            ws
+          );
+        } else if (msg.type === 'doc:update') {
+          const diagramId = String(msg.diagramId || '');
+          const branch = String(msg.branch || 'main');
+          const source = String(msg.source ?? '');
+          const updatedBy = String(msg.updatedBy || presence.name);
+          const updated = store.updateBranchSource(diagramId, branch, source, updatedBy);
+          if (updated) {
+            broadcast(
+              {
+                type: 'doc:updated',
+                diagramId,
+                branch,
+                source,
+                updatedBy,
+                version: updated.version,
+                updatedAt: updated.updatedAt,
+              },
+              ws
+            );
+          }
+        }
+      } catch (err) {
+        console.error('WS message error:', err);
+      }
+    });
+
+    ws.on('close', () => {
+      clients.delete(ws);
+      broadcastPresence();
+    });
+  });
+
+  // --- REST API Routes ---
+  app.get('/api/state', (_req, res) => {
+    res.json({ ...store.getSnapshot(), version: store.getVersion() });
+  });
+
+  app.post('/api/diagrams', (req, res) => {
+    try {
+      const { title, description, type, source, author, tags } = req.body as {
+        title?: string;
+        description?: string;
+        type?: DiagramType;
+        source?: string;
+        author?: string;
+        tags?: string[];
+      };
+      if (!title?.trim()) {
+        res.status(400).json({ error: 'Diagram title is required.' });
+        return;
+      }
+      const doc = store.createDiagram({
+        title,
+        description: description || '',
+        type: type || 'sequence',
+        source: source || '@startuml\n@enduml',
+        author: author || 'Engineer',
+        tags,
+      });
+      broadcast({ type: 'doc:created', diagram: doc });
+      res.status(201).json(doc);
+    } catch (err) {
+      res.status(500).json({ error: err instanceof Error ? err.message : 'Failed to create diagram.' });
+    }
+  });
+
+  app.delete('/api/diagrams/:id', (req, res) => {
+    const ok = store.deleteDiagram(req.params.id);
+    if (!ok) {
+      res.status(404).json({ error: 'Diagram not found.' });
+      return;
+    }
+    broadcast({ type: 'doc:deleted', diagramId: req.params.id });
+    res.json({ ok: true });
+  });
+
+  app.put('/api/diagrams/:id/branches/:branch', (req, res) => {
+    const { source, author } = req.body as { source?: string; author?: string };
+    const result = store.updateBranchSource(
+      req.params.id,
+      decodeURIComponent(req.params.branch),
+      String(source ?? ''),
+      String(author || 'Engineer')
+    );
+    if (!result) {
+      res.status(404).json({ error: 'Diagram not found.' });
+      return;
+    }
+    broadcast({
+      type: 'doc:updated',
+      diagramId: req.params.id,
+      branch: decodeURIComponent(req.params.branch),
+      source: String(source ?? ''),
+      updatedBy: String(author || 'Engineer'),
+      version: result.version,
+      updatedAt: result.updatedAt,
+    });
+    res.json(result);
+  });
+
+  app.post('/api/diagrams/:id/branches', (req, res) => {
+    try {
+      const { name, fromBranch, author } = req.body as { name?: string; fromBranch?: string; author?: string };
+      const result = store.createBranch(req.params.id, name || '', fromBranch || 'main', author || 'Engineer');
+      if (!result) {
+        res.status(404).json({ error: 'Diagram not found.' });
+        return;
+      }
+      broadcast({ type: 'branch:created', diagramId: req.params.id, branch: result.branch });
+      res.status(201).json(result.branch);
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Failed to create branch.' });
+    }
+  });
+
+  app.post('/api/diagrams/:id/commits', (req, res) => {
+    try {
+      const { branch, message, author, source } = req.body as {
+        branch?: string;
+        message?: string;
+        author?: string;
+        source?: string;
+      };
+      const result = store.createCommit(
+        req.params.id,
+        branch || 'main',
+        message || 'Update diagram',
+        author || 'Engineer',
+        String(source ?? '')
+      );
+      if (!result) {
+        res.status(404).json({ error: 'Diagram not found.' });
+        return;
+      }
+      broadcast({
+        type: 'commit:created',
+        diagramId: req.params.id,
+        branch: branch || 'main',
+        commit: result.commit,
+        source: String(source ?? ''),
+      });
+      res.status(201).json(result);
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Failed to create commit.' });
+    }
+  });
+
+  // --- Pull Requests ---
+  app.post('/api/prs', (req, res) => {
+    try {
+      const { diagramId, title, description, author, sourceBranch, targetBranch } = req.body as {
+        diagramId: string;
+        title: string;
+        description?: string;
+        author?: string;
+        sourceBranch: string;
+        targetBranch?: string;
+      };
+      const pr = store.createPR({
+        diagramId,
+        title,
+        description: description || '',
+        author: author || 'Engineer',
+        sourceBranch,
+        targetBranch: targetBranch || 'main',
+      });
+      broadcast({ type: 'pr:updated', pr });
+      res.status(201).json(pr);
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Failed to create pull request.' });
+    }
+  });
+
+  app.post('/api/prs/:id/comments', (req, res) => {
+    const { author, body, lineNumber } = req.body as { author?: string; body?: string; lineNumber?: number | null };
+    if (!body?.trim()) {
+      res.status(400).json({ error: 'Comment body is required.' });
+      return;
+    }
+    const pr = store.addPRComment(req.params.id, {
+      author: author || 'Reviewer',
+      role: 'human',
+      body: body.trim(),
+      lineNumber: typeof lineNumber === 'number' ? lineNumber : null,
+    });
+    if (!pr) {
+      res.status(404).json({ error: 'Pull request not found.' });
+      return;
+    }
+    broadcast({ type: 'pr:updated', pr });
+    res.json(pr);
+  });
+
+  app.post('/api/prs/:id/status', (req, res) => {
+    const { status, reviewer } = req.body as { status?: PRStatus; reviewer?: string };
+    const allowed: PRStatus[] = ['open', 'changes_requested', 'approved', 'closed'];
+    if (!status || !allowed.includes(status)) {
+      res.status(400).json({ error: 'Invalid PR status.' });
+      return;
+    }
+    const pr = store.updatePRStatus(req.params.id, status, reviewer || 'Reviewer');
+    if (!pr) {
+      res.status(404).json({ error: 'Pull request not found.' });
+      return;
+    }
+    broadcast({ type: 'pr:updated', pr });
+    res.json(pr);
+  });
+
+  app.post('/api/prs/:id/merge', (req, res) => {
+    const { author } = req.body as { author?: string };
+    const result = store.mergePR(req.params.id, author || 'Maintainer');
+    if (!result) {
+      res.status(400).json({ error: 'Pull request cannot be merged or was not found.' });
+      return;
+    }
+    broadcast({ type: 'pr:merged', pr: result.pr, diagram: result.diagram });
+    res.json(result);
+  });
+
+  // --- AI Routes (Gemini Interactions API, Server-Side Only) ---
+  app.post('/api/ai/generate-uml', async (req, res) => {
+    try {
+      const { prompt, currentSource, diagramType, mode } = req.body as {
+        prompt?: string;
+        currentSource?: string;
+        diagramType?: string;
+        mode?: 'create' | 'refine';
+      };
+      if (!prompt?.trim()) {
+        res.status(400).json({ error: 'Prompt is required.' });
+        return;
+      }
+      const result = await generateUMLFromPrompt({
+        prompt: prompt.trim(),
+        currentSource,
+        diagramType,
+        mode: mode === 'refine' ? 'refine' : 'create',
+      });
+      res.json(result);
+    } catch (err) {
+      console.error('AI generate-uml error:', err);
+      res.status(500).json({ error: err instanceof Error ? err.message : 'AI generation failed.' });
+    }
+  });
+
+  app.post('/api/ai/review-pr/:id', async (req, res) => {
+    try {
+      const pr = store.getPR(req.params.id);
+      if (!pr) {
+        res.status(404).json({ error: 'Pull request not found.' });
+        return;
+      }
+      const review = await reviewPullRequestDiff({
+        title: pr.title,
+        description: pr.description,
+        baseSource: pr.baseSource,
+        headSource: pr.headSource,
+      });
+      const updated = store.savePRAIReview(pr.id, review);
+      if (updated) {
+        broadcast({ type: 'pr:updated', pr: updated });
+        res.json(updated);
+        return;
+      }
+      res.json({ review });
+    } catch (err) {
+      console.error('AI review-pr error:', err);
+      res.status(500).json({ error: err instanceof Error ? err.message : 'AI review failed.' });
+    }
+  });
+
+  app.post('/api/ai/compile-prompts', async (req, res) => {
+    try {
+      const { title, source } = req.body as { title?: string; source?: string };
+      if (!source?.trim()) {
+        res.status(400).json({ error: 'Diagram source is required.' });
+        return;
+      }
+      const pack = await compilePromptPackFromUML({ title: title || 'Diagram', source });
+      res.json(pack);
+    } catch (err) {
+      console.error('AI compile-prompts error:', err);
+      res.status(500).json({ error: err instanceof Error ? err.message : 'Prompt pack compilation failed.' });
+    }
+  });
+
+  app.post('/api/ai/enrich-raci', async (req, res) => {
+    try {
+      const { source, roles, tasks } = req.body as {
+        source?: string;
+        roles?: string[];
+        tasks?: Array<{ index: number; label: string; ownerLane: string; kind: string }>;
+      };
+      if (!source?.trim() || !Array.isArray(roles) || !Array.isArray(tasks) || tasks.length === 0) {
+        res.status(400).json({ error: 'Diagram source, roles, and tasks are required.' });
+        return;
+      }
+      const result = await enrichRaciFromBPM({ source, roles, tasks });
+      res.json(result);
+    } catch (err) {
+      console.error('AI enrich-raci error:', err);
+      res.status(500).json({ error: err instanceof Error ? err.message : 'RACI enrichment failed.' });
+    }
+  });
+
+  // --- Greenfield Verified Change Graph & jj Op Log Routes ---
+  app.get('/api/graph', (_req, res) => {
+    res.json({ changeNodes: store.getChangeNodes(), opLog: store.getOpLog() });
+  });
+
+  app.post('/api/graph/nodes/:id/revision', (req, res) => {
+    try {
+      const { headSource, note, author, authorKind } = req.body as {
+        headSource?: string;
+        note?: string;
+        author?: string;
+        authorKind?: 'human' | 'agent';
+      };
+      const result = store.addChangeRevision(req.params.id, {
+        headSource: String(headSource ?? ''),
+        note: String(note || 'Mise à jour du contrat'),
+        author: String(author || 'Agent'),
+        authorKind: authorKind === 'agent' ? 'agent' : 'human',
+      });
+      broadcast({ type: 'graph:updated', changeNodes: result.changeNodes, opLog: result.opLog });
+      res.json(result);
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Revision failed.' });
+    }
+  });
+
+  app.post('/api/graph/nodes/:id/conflicts/:conflictId/resolve', (req, res) => {
+    try {
+      const { strategy, actor } = req.body as {
+        strategy?: 'ours' | 'theirs' | 'both';
+        actor?: string;
+      };
+      if (strategy !== 'ours' && strategy !== 'theirs' && strategy !== 'both') {
+        res.status(400).json({ error: 'Stratégie de résolution invalide (ours | theirs | both).' });
+        return;
+      }
+      const result = store.resolveNodeConflict(
+        req.params.id,
+        req.params.conflictId,
+        strategy,
+        String(actor || 'Collaborator')
+      );
+      broadcast({ type: 'graph:updated', changeNodes: result.changeNodes, opLog: result.opLog });
+      res.json(result);
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Conflict resolution failed.' });
+    }
+  });
+
+  app.post('/api/graph/ops/:opId/undo', (req, res) => {
+    try {
+      const { actor } = (req.body ?? {}) as { actor?: string };
+      const result = store.undoOperation(req.params.opId, String(actor || 'Collaborator'));
+      broadcast({ type: 'graph:updated', changeNodes: result.changeNodes, opLog: result.opLog });
+      res.json(result);
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Undo failed.' });
+    }
+  });
+
+  app.post('/api/graph/stacks/:stackId/reverify', (req, res) => {
+    const result = store.reverifyChangeStack(req.params.stackId);
+    broadcast({ type: 'graph:updated', changeNodes: result.changeNodes, opLog: result.opLog });
+    res.json(result);
+  });
+
+  app.post('/api/graph/stacks/:stackId/land', (req, res) => {
+    try {
+      const { nodeId, actor } = (req.body ?? {}) as { nodeId?: string; actor?: string };
+      const result = store.landChangePrefix(req.params.stackId, nodeId, actor || 'Maintainer');
+      broadcast({ type: 'graph:updated', changeNodes: result.changeNodes, opLog: result.opLog });
+      res.json(result);
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Landing failed.' });
+    }
+  });
+
+  app.post('/api/ai/plan-stack', async (req, res) => {
+    try {
+      const { featureGoal } = req.body as { featureGoal?: string };
+      if (!featureGoal?.trim()) {
+        res.status(400).json({ error: 'Feature description is required.' });
+        return;
+      }
+      const plan = await planMultiAgentStack({ featureGoal: featureGoal.trim() });
+      const result = store.addChangeStack(
+        plan.stackTitle,
+        plan.nodes.map((n) => ({ ...n, authorKind: 'agent' as const }))
+      );
+      broadcast({ type: 'graph:updated', changeNodes: result.changeNodes, opLog: result.opLog });
+      res.status(201).json({ stackTitle: plan.stackTitle, ...result });
+    } catch (err) {
+      console.error('AI plan-stack error:', err);
+      res.status(500).json({ error: err instanceof Error ? err.message : 'Stack planning failed.' });
+    }
+  });
+
+  app.post('/api/ai/verify-graph/:stackId', async (req, res) => {
+    try {
+      const nodes = store.getChangeNodes().filter((n) => n.stackId === req.params.stackId);
+      if (nodes.length === 0) {
+        res.status(404).json({ error: 'Stack not found.' });
+        return;
+      }
+      const audit = await verifyChangeGraphCoherence({
+        stackTitle: nodes[0].stackTitle,
+        nodes: nodes.map((n) => ({
+          changeId: n.changeId,
+          layer: n.layer,
+          title: n.title,
+          parentIds: n.parentIds,
+          headSource: n.headSource,
+        })),
+      });
+      const result = store.applyAIGraphVerification(audit.verdicts);
+      broadcast({ type: 'graph:updated', changeNodes: result.changeNodes, opLog: result.opLog });
+      res.json({ summary: audit.summary, ...result });
+    } catch (err) {
+      console.error('AI verify-graph error:', err);
+      res.status(500).json({ error: err instanceof Error ? err.message : 'Graph verification failed.' });
+    }
+  });
+
+  // --- Frontend Serving ---
+  if (!isProd) {
+    const vite = await createViteServer({
+      server: { middlewareMode: true },
+      appType: 'spa',
+    });
+    app.use(vite.middlewares);
+  } else {
+    const distDir = path.resolve(process.cwd(), 'dist');
+    app.use(express.static(distDir));
+    app.get('*', (_req, res) => {
+      res.sendFile(path.join(distDir, 'index.html'));
+    });
+  }
+
+  server.listen(PORT, '0.0.0.0', () => {
+    console.log(`PineRung server listening on http://localhost:${PORT}`);
+  });
+}
+
+startServer().catch((err) => {
+  console.error('Failed to start PineRung server:', err);
+  process.exit(1);
+});

@@ -1,0 +1,777 @@
+{
+  "diagrams": [
+    {
+      "id": "diag-bpm-raci-order",
+      "slug": "processus-validation-commande-bpm",
+      "title": "Validation Commande (BPM)",
+      "description": "Diagramme BPM avec swimlanes multi-rôles prêt pour la génération automatique du tableau RACI.",
+      "type": "activity",
+      "tags": [
+        "bpm",
+        "swimlanes",
+        "raci"
+      ],
+      "defaultBranch": "main",
+      "activeBranches": {
+        "main": {
+          "name": "main",
+          "source": "' @prompt[feature] Service: Describe the expected behavior and edge cases.\n\n|Nouveau Rôle|\n:Action métier; ' @raci R=Nouveau Rôle\n' @raci R=Rôle, A=Manager, I=Client\nactor Engineer\nalt Valid\n  API --> Client : 200 OK\nelse Invalid\n  API --> Client : 400 Bad Request\nend\nclass Service {\n  +id: UUID\n  +execute(): Result\n}\nentity items {\n  * id : uuid\n  --\n  name : text\n}\n@startuml\ntitle Processus Validation Commande (BPM)\n' @prompt[feature] BPM: Générer la matrice RACI depuis les swimlanes et vérifier l'unicité de l'approbateur (A).\n' @prompt[constraint] Gouvernance: Chaque décision métierentity items {\n  * id : uuid\n  --\n  name : text\n}\nclass Service {\n  +id: UUID\n  +execute(): Result\n}\nalt Valid\n  API --> Client : 200 OK\nelse Invalid\n  API --> Client : 400 Bad Request\nend\nactor Engineer\nalt Valid\n  API --> Client : 200 OK\nelse Invalid\n  API --> Client : 400 Bad Request\nend\nclass Service {\n  +id: UUID\n  +execute(): Result\n}\nentity items {\n  * id : uuid\n  --\n  name : text\n}\n doit désigner exactement un rôle Accountable (A).\n\n|Client|\nstart\n:Soumettre la commande; ' @raci R=Client, I=Commercial\n\n|Commercial|\n:Vérifier la conformité client; ' @raci R=Commercial, C=Finance\n:Confirmer le délai au Client; ' @raci R=Commercial, I=Client\n\n|Finance|\nif (Crédit suffisant ?) then (oui)\n  :Valider le paiement; ' @raci R/A=Finance, I=Commercial\nelse (non)\n  :Demander un acompte au Client; ' @raci R=Finance, A=Direction, I=Client\nendif\n\n|Logistique|\n:Préparer le colis; ' @raci R=Logistique, I=Commercial\n:Expédier et notifier le Client; ' @raci R=Logistique, I=Client\n\n|Direction|\n:Approuver et clôturer le dossier; ' @raci R/A=Direction, I=Finance\n\nstop\n@enduml",
+          "headSha": "b9c42e10f8a2",
+          "updatedAt": "2026-12-28T10:15:27.409Z",
+          "updatedBy": "Alex Rivera"
+        }
+      },
+      "commits": [
+        {
+          "sha": "b9c42e10f8a2",
+          "message": "Add BPM swimlane diagram with @raci annotations",
+          "author": "Elena Vance",
+          "timestamp": "2026-12-28T10:13:39.004Z",
+          "parentSha": null,
+          "source": "@startuml\ntitle Processus Validation Commande (BPM)\n' @prompt[feature] BPM: Générer la matrice RACI depuis les swimlanes et vérifier l'unicité de l'approbateur (A).\n' @prompt[constraint] Gouvernance: Chaque décision métier doit désigner exactement un rôle Accountable (A).\n\n|Client|\nstart\n:Soumettre la commande; ' @raci R=Client, I=Commercial\n\n|Commercial|\n:Vérifier la conformité client; ' @raci R=Commercial, C=Finance\n:Confirmer le délai au Client; ' @raci R=Commercial, I=Client\n\n|Finance|\nif (Crédit suffisant ?) then (oui)\n  :Valider le paiement; ' @raci R/A=Finance, I=Commercial\nelse (non)\n  :Demander un acompte au Client; ' @raci R=Finance, A=Direction, I=Client\nendif\n\n|Logistique|\n:Préparer le colis; ' @raci R=Logistique, I=Commercial\n:Expédier et notifier le Client; ' @raci R=Logistique, I=Client\n\n|Direction|\n:Approuver et clôturer le dossier; ' @raci R/A=Direction, I=Finance\n\nstop\n@enduml"
+        }
+      ],
+      "createdAt": "2026-12-28T10:13:39.004Z",
+      "updatedAt": "2026-12-28T10:15:27.409Z"
+    },
+    {
+      "id": "diag-prompt-pr-flow",
+      "slug": "prompt-to-pr-workflow",
+      "title": "Prompt-to-PR Workflow",
+      "description": "End-to-end sequence showing how UML edits trigger git commits, AI diff review, and merge gates.",
+      "type": "sequence",
+      "tags": [
+        "workflow",
+        "git",
+        "ai-prompts"
+      ],
+      "defaultBranch": "main",
+      "activeBranches": {
+        "main": {
+          "name": "main",
+          "source": "@startuml\ntitle PineRung Prompt-to-PR Workflow\nautonumber\n' @prompt[system] Orchestrator: Coordinate UML diff checks and prompt extraction before PR merge.\n' @prompt[feature] Prompt Engine: Parse @prompt annotations and attach specs to the PR description.\n\nactor Engineer\nparticipant \"PineRung Studio\" as Studio\nparticipant \"Go Git Server\" as Git\nparticipant \"Prompt Reviewer\" as AI\ndatabase \"PostgreSQL\" as DB\n\nEngineer -> Studio : Edit PlantUML & @prompt specs\nStudio -> Git : Push commit to branch\nactivate Git\nGit -> DB : Store commit SHA & metadata\nDB --> Git : Ack\ndeactivate Git\n\nalt Open Pull Request\n  Engineer -> Studio : Request vibe-coding review\n  Studio -> Git : Create Pull Request\n  Git -> AI : Analyze UML diff + prompts\n  AI --> Git : Risk report & refinements\n  Git --> Studio : Broadcast PR event (WS)\nelse Live Drafting\n  Studio -> Studio : Sync cursor line via WebSocket\nend\n\nnote over Engineer, DB : Merging updates the canonical prompt registry on main.\n@enduml",
+          "headSha": "a19f4c2b8e01",
+          "updatedAt": "2026-12-28T06:25:34.213Z",
+          "updatedBy": "Elena Vance"
+        },
+        "feat/policy-gate": {
+          "name": "feat/policy-gate",
+          "source": "@startuml\ntitle PineRung Prompt-to-PR Workflow\nautonumber\n' @prompt[system] Orchestrator: Coordinate UML diff checks, policy validation, and prompt extraction before PR merge.\n' @prompt[feature] Prompt Engine: Parse @prompt annotations and compile structured JSON task specs for vibe-coding.\n' @prompt[constraint] Security: Require at least one peer approval and zero syntax errors before enabling merge.\n' @prompt[test] Verification: Verify idempotent retry when WebSocket reconnects mid-review.\n\nactor Engineer\nparticipant \"PineRung Studio\" as Studio\nparticipant \"Go Git Server\" as Git\nparticipant \"Policy Gate\" as Gate\nparticipant \"Prompt Reviewer\" as AI\ndatabase \"PostgreSQL\" as DB\n\nEngineer -> Studio : Edit PlantUML & @prompt specs\nStudio -> Git : Push commit to branch\nactivate Git\nGit -> Gate : Validate syntax & approval rules\nGate --> Git : Checks passed\nGit -> DB : Store commit SHA & metadata\nDB --> Git : Ack\ndeactivate Git\n\nalt Open Pull Request\n  Engineer -> Studio : Request vibe-coding review\n  Studio -> Git : Create Pull Request\n  Git -> AI : Analyze UML diff + prompts\n  AI --> Git : Risk report & refinements\n  Git --> Studio : Broadcast PR event (WS)\nelse Live Drafting\n  Studio -> Studio : Sync cursor line via WebSocket\nend\n\nnote over Engineer, DB : Every approved UML change updates the canonical prompt pack.\n@enduml",
+          "headSha": "d84b2e71c5a9",
+          "updatedAt": "2026-12-28T08:56:34.213Z",
+          "updatedBy": "Marcus Chen"
+        }
+      },
+      "commits": [
+        {
+          "sha": "a19f4c2b8e01",
+          "message": "Initial prompt-to-PR sequence diagram",
+          "author": "Elena Vance",
+          "timestamp": "2026-12-28T06:25:34.213Z",
+          "parentSha": null,
+          "source": "@startuml\ntitle PineRung Prompt-to-PR Workflow\nautonumber\n' @prompt[system] Orchestrator: Coordinate UML diff checks and prompt extraction before PR merge.\n' @prompt[feature] Prompt Engine: Parse @prompt annotations and attach specs to the PR description.\n\nactor Engineer\nparticipant \"PineRung Studio\" as Studio\nparticipant \"Go Git Server\" as Git\nparticipant \"Prompt Reviewer\" as AI\ndatabase \"PostgreSQL\" as DB\n\nEngineer -> Studio : Edit PlantUML & @prompt specs\nStudio -> Git : Push commit to branch\nactivate Git\nGit -> DB : Store commit SHA & metadata\nDB --> Git : Ack\ndeactivate Git\n\nalt Open Pull Request\n  Engineer -> Studio : Request vibe-coding review\n  Studio -> Git : Create Pull Request\n  Git -> AI : Analyze UML diff + prompts\n  AI --> Git : Risk report & refinements\n  Git --> Studio : Broadcast PR event (WS)\nelse Live Drafting\n  Studio -> Studio : Sync cursor line via WebSocket\nend\n\nnote over Engineer, DB : Merging updates the canonical prompt registry on main.\n@enduml"
+        },
+        {
+          "sha": "d84b2e71c5a9",
+          "message": "Add Policy Gate validation and retry test directive",
+          "author": "Marcus Chen",
+          "timestamp": "2026-12-28T08:56:34.213Z",
+          "parentSha": "a19f4c2b8e01",
+          "source": "@startuml\ntitle PineRung Prompt-to-PR Workflow\nautonumber\n' @prompt[system] Orchestrator: Coordinate UML diff checks, policy validation, and prompt extraction before PR merge.\n' @prompt[feature] Prompt Engine: Parse @prompt annotations and compile structured JSON task specs for vibe-coding.\n' @prompt[constraint] Security: Require at least one peer approval and zero syntax errors before enabling merge.\n' @prompt[test] Verification: Verify idempotent retry when WebSocket reconnects mid-review.\n\nactor Engineer\nparticipant \"PineRung Studio\" as Studio\nparticipant \"Go Git Server\" as Git\nparticipant \"Policy Gate\" as Gate\nparticipant \"Prompt Reviewer\" as AI\ndatabase \"PostgreSQL\" as DB\n\nEngineer -> Studio : Edit PlantUML & @prompt specs\nStudio -> Git : Push commit to branch\nactivate Git\nGit -> Gate : Validate syntax & approval rules\nGate --> Git : Checks passed\nGit -> DB : Store commit SHA & metadata\nDB --> Git : Ack\ndeactivate Git\n\nalt Open Pull Request\n  Engineer -> Studio : Request vibe-coding review\n  Studio -> Git : Create Pull Request\n  Git -> AI : Analyze UML diff + prompts\n  AI --> Git : Risk report & refinements\n  Git --> Studio : Broadcast PR event (WS)\nelse Live Drafting\n  Studio -> Studio : Sync cursor line via WebSocket\nend\n\nnote over Engineer, DB : Every approved UML change updates the canonical prompt pack.\n@enduml"
+        }
+      ],
+      "createdAt": "2026-12-28T06:25:34.213Z",
+      "updatedAt": "2026-12-28T08:56:34.213Z"
+    },
+    {
+      "id": "diag-docker-stack",
+      "slug": "docker-compose-architecture",
+      "title": "Docker Stack Topology",
+      "description": "Containerized deployment architecture for Vite frontend, Go backend, and PostgreSQL metadata.",
+      "type": "component",
+      "tags": [
+        "docker",
+        "golang",
+        "postgres"
+      ],
+      "defaultBranch": "main",
+      "activeBranches": {
+        "main": {
+          "name": "main",
+          "source": "@startuml\ntitle PineRung Docker Stack\n' @prompt[system] Compose: Wire Vite frontend, Go backend, and PostgreSQL on a private bridge network.\n' @prompt[constraint] Networking: Expose only port 3000/8080 publicly; keep Postgres internal.\n\npackage \"Frontend Container\" {\n  component \"Vite React Studio\" as Web\n}\n\npackage \"Backend Container\" {\n  component \"Go API & WS Hub\" as API\n  component \"Git PR Engine\" as Git\n}\n\npackage \"Data Layer\" {\n  database \"PostgreSQL 16\" as PG\n}\n\ncloud \"Gemini API\" as Gemini\n\nWeb <--> API : REST + WebSocket\nAPI --> Git : Branch & diff ops\nAPI --> PG : Metadata & PRs\nAPI ..> Gemini : Server-side AI review\n@enduml",
+          "headSha": "7c3e91a04f12",
+          "updatedAt": "2026-12-28T02:30:34.213Z",
+          "updatedBy": "David Park"
+        },
+        "feat/redis-fanout": {
+          "name": "feat/redis-fanout",
+          "source": "@startuml\ntitle PineRung Docker Stack\n' @prompt[system] Compose: Wire Vite frontend, Go backend, Redis presence cache, and PostgreSQL on a private bridge network.\n' @prompt[constraint] Networking: Expose only reverse proxy ports publicly; isolate Postgres and Redis.\n' @prompt[feature] Scaling: Use Redis pub/sub to fan out WebSocket cursor updates across Go API replicas.\n\npackage \"Frontend Container\" {\n  component \"Vite React Studio\" as Web\n}\n\npackage \"Backend Container\" {\n  component \"Go API & WS Hub\" as API\n  component \"Git PR Engine\" as Git\n}\n\npackage \"Data Layer\" {\n  database \"PostgreSQL 16\" as PG\n  queue \"Redis Pub/Sub\" as Redis\n}\n\ncloud \"Gemini API\" as Gemini\n\nWeb <--> API : REST + WebSocket\nAPI --> Git : Branch & diff ops\nAPI --> PG : Metadata & PRs\nAPI <--> Redis : Multi-node WS sync\nAPI ..> Gemini : Server-side AI review\n@enduml",
+          "headSha": "f2a8146bc903",
+          "updatedAt": "2026-12-28T07:58:34.213Z",
+          "updatedBy": "Elena Vance"
+        }
+      },
+      "commits": [
+        {
+          "sha": "7c3e91a04f12",
+          "message": "Define Docker bridge topology for PineRung",
+          "author": "David Park",
+          "timestamp": "2026-12-28T02:30:34.213Z",
+          "parentSha": null,
+          "source": "@startuml\ntitle PineRung Docker Stack\n' @prompt[system] Compose: Wire Vite frontend, Go backend, and PostgreSQL on a private bridge network.\n' @prompt[constraint] Networking: Expose only port 3000/8080 publicly; keep Postgres internal.\n\npackage \"Frontend Container\" {\n  component \"Vite React Studio\" as Web\n}\n\npackage \"Backend Container\" {\n  component \"Go API & WS Hub\" as API\n  component \"Git PR Engine\" as Git\n}\n\npackage \"Data Layer\" {\n  database \"PostgreSQL 16\" as PG\n}\n\ncloud \"Gemini API\" as Gemini\n\nWeb <--> API : REST + WebSocket\nAPI --> Git : Branch & diff ops\nAPI --> PG : Metadata & PRs\nAPI ..> Gemini : Server-side AI review\n@enduml"
+        },
+        {
+          "sha": "f2a8146bc903",
+          "message": "Add Redis pub/sub for multi-node WebSocket presence",
+          "author": "Elena Vance",
+          "timestamp": "2026-12-28T07:58:34.213Z",
+          "parentSha": "7c3e91a04f12",
+          "source": "@startuml\ntitle PineRung Docker Stack\n' @prompt[system] Compose: Wire Vite frontend, Go backend, Redis presence cache, and PostgreSQL on a private bridge network.\n' @prompt[constraint] Networking: Expose only reverse proxy ports publicly; isolate Postgres and Redis.\n' @prompt[feature] Scaling: Use Redis pub/sub to fan out WebSocket cursor updates across Go API replicas.\n\npackage \"Frontend Container\" {\n  component \"Vite React Studio\" as Web\n}\n\npackage \"Backend Container\" {\n  component \"Go API & WS Hub\" as API\n  component \"Git PR Engine\" as Git\n}\n\npackage \"Data Layer\" {\n  database \"PostgreSQL 16\" as PG\n  queue \"Redis Pub/Sub\" as Redis\n}\n\ncloud \"Gemini API\" as Gemini\n\nWeb <--> API : REST + WebSocket\nAPI --> Git : Branch & diff ops\nAPI --> PG : Metadata & PRs\nAPI <--> Redis : Multi-node WS sync\nAPI ..> Gemini : Server-side AI review\n@enduml"
+        }
+      ],
+      "createdAt": "2026-12-28T02:30:34.213Z",
+      "updatedAt": "2026-12-28T07:58:34.213Z"
+    },
+    {
+      "id": "diag-postgres-schema",
+      "slug": "postgres-metadata-schema",
+      "title": "PostgreSQL Metadata Schema",
+      "description": "Relational ER model for diagrams, commits, pull requests, and extracted prompt directives.",
+      "type": "er",
+      "tags": [
+        "database",
+        "postgres",
+        "schema"
+      ],
+      "defaultBranch": "main",
+      "activeBranches": {
+        "main": {
+          "name": "main",
+          "source": "@startuml\ntitle PineRung Metadata Schema\n' @prompt[constraint] Database: Use UUID primary keys and index pull_requests(diagram_id, status).\n' @prompt[feature] Migrations: Keep SQL schema idempotent for container boot initialization.\n\nentity diagrams {\n  * id : uuid\n  --\n  slug : varchar(120)\n  title : varchar(200)\n  diagram_type : varchar(32)\n  default_branch : varchar(64)\n  updated_at : timestamptz\n}\n\nentity commits {\n  * sha : char(40)\n  --\n  diagram_id : uuid\n  branch_name : varchar(80)\n  author_name : varchar(100)\n  message : text\n  source_uml : text\n}\n\nentity pull_requests {\n  * id : uuid\n  --\n  diagram_id : uuid\n  pr_number : integer\n  source_branch : varchar(80)\n  target_branch : varchar(80)\n  status : varchar(24)\n}\n\nentity prompts {\n  * id : uuid\n  --\n  diagram_id : uuid\n  role : varchar(24)\n  target_node : varchar(120)\n  instruction : text\n}\n\ndiagrams ||--o{ commits : records\ndiagrams ||--o{ pull_requests : tracks\ndiagrams ||--o{ prompts : contains\n@enduml",
+          "headSha": "5b0d2c88e71a",
+          "updatedAt": "2026-12-27T21:30:34.213Z",
+          "updatedBy": "Marcus Chen"
+        }
+      },
+      "commits": [
+        {
+          "sha": "5b0d2c88e71a",
+          "message": "Add core ER schema with indexing constraints",
+          "author": "Marcus Chen",
+          "timestamp": "2026-12-27T21:30:34.213Z",
+          "parentSha": null,
+          "source": "@startuml\ntitle PineRung Metadata Schema\n' @prompt[constraint] Database: Use UUID primary keys and index pull_requests(diagram_id, status).\n' @prompt[feature] Migrations: Keep SQL schema idempotent for container boot initialization.\n\nentity diagrams {\n  * id : uuid\n  --\n  slug : varchar(120)\n  title : varchar(200)\n  diagram_type : varchar(32)\n  default_branch : varchar(64)\n  updated_at : timestamptz\n}\n\nentity commits {\n  * sha : char(40)\n  --\n  diagram_id : uuid\n  branch_name : varchar(80)\n  author_name : varchar(100)\n  message : text\n  source_uml : text\n}\n\nentity pull_requests {\n  * id : uuid\n  --\n  diagram_id : uuid\n  pr_number : integer\n  source_branch : varchar(80)\n  target_branch : varchar(80)\n  status : varchar(24)\n}\n\nentity prompts {\n  * id : uuid\n  --\n  diagram_id : uuid\n  role : varchar(24)\n  target_node : varchar(120)\n  instruction : text\n}\n\ndiagrams ||--o{ commits : records\ndiagrams ||--o{ pull_requests : tracks\ndiagrams ||--o{ prompts : contains\n@enduml"
+        }
+      ],
+      "createdAt": "2026-12-27T21:30:34.213Z",
+      "updatedAt": "2026-12-27T21:30:34.213Z"
+    },
+    {
+      "id": "diag-domain-model",
+      "slug": "core-domain-model",
+      "title": "Core Domain Model",
+      "description": "Class contracts mapped directly to Go backend structs and REST JSON payloads.",
+      "type": "class",
+      "tags": [
+        "domain",
+        "golang",
+        "contracts"
+      ],
+      "defaultBranch": "main",
+      "activeBranches": {
+        "main": {
+          "name": "main",
+          "source": "@startuml\ntitle PineRung Core Domain Model\n' @prompt[system] Go Types: Generate structs with json tags and validation helpers matching these definitions.\n\ninterface GitRepository <<service>> {\n  +commit(branch: string, uml: string): GitCommit\n  +diff(base: string, head: string): DiffLine[]\n  +merge(prId: UUID): MergeResult\n}\n\nclass Diagram {\n  +id: UUID\n  +title: string\n  +type: DiagramType\n  +defaultBranch: string\n  +extractPrompts(): PromptDirective[]\n}\n\nclass PullRequest {\n  +number: int\n  +sourceBranch: string\n  +targetBranch: string\n  +status: PRStatus\n  +approvals: string[]\n  +addComment(body: string): void\n}\n\nGitRepository ..> Diagram : versions\nDiagram \"1\" o-- \"many\" PullRequest : governs\n@enduml",
+          "headSha": "9e41a77f0c32",
+          "updatedAt": "2026-12-27T17:10:34.213Z",
+          "updatedBy": "David Park"
+        }
+      },
+      "commits": [
+        {
+          "sha": "9e41a77f0c32",
+          "message": "Define GitRepository and PullRequest contracts",
+          "author": "David Park",
+          "timestamp": "2026-12-27T17:10:34.213Z",
+          "parentSha": null,
+          "source": "@startuml\ntitle PineRung Core Domain Model\n' @prompt[system] Go Types: Generate structs with json tags and validation helpers matching these definitions.\n\ninterface GitRepository <<service>> {\n  +commit(branch: string, uml: string): GitCommit\n  +diff(base: string, head: string): DiffLine[]\n  +merge(prId: UUID): MergeResult\n}\n\nclass Diagram {\n  +id: UUID\n  +title: string\n  +type: DiagramType\n  +defaultBranch: string\n  +extractPrompts(): PromptDirective[]\n}\n\nclass PullRequest {\n  +number: int\n  +sourceBranch: string\n  +targetBranch: string\n  +status: PRStatus\n  +approvals: string[]\n  +addComment(body: string): void\n}\n\nGitRepository ..> Diagram : versions\nDiagram \"1\" o-- \"many\" PullRequest : governs\n@enduml"
+        }
+      ],
+      "createdAt": "2026-12-27T17:10:34.213Z",
+      "updatedAt": "2026-12-27T17:10:34.213Z"
+    }
+  ],
+  "pullRequests": [
+    {
+      "id": "pr-101",
+      "number": 14,
+      "diagramId": "diag-prompt-pr-flow",
+      "diagramTitle": "Prompt-to-PR Workflow",
+      "title": "Enforce Policy Gate before persisting commits",
+      "description": "Adds a synchronous syntax and approval Policy Gate step between the Go Git server and PostgreSQL, plus a security constraint prompt and reconnect test directive.",
+      "author": "Marcus Chen",
+      "sourceBranch": "feat/policy-gate",
+      "targetBranch": "main",
+      "baseSource": "@startuml\ntitle PineRung Prompt-to-PR Workflow\nautonumber\n' @prompt[system] Orchestrator: Coordinate UML diff checks and prompt extraction before PR merge.\n' @prompt[feature] Prompt Engine: Parse @prompt annotations and attach specs to the PR description.\n\nactor Engineer\nparticipant \"PineRung Studio\" as Studio\nparticipant \"Go Git Server\" as Git\nparticipant \"Prompt Reviewer\" as AI\ndatabase \"PostgreSQL\" as DB\n\nEngineer -> Studio : Edit PlantUML & @prompt specs\nStudio -> Git : Push commit to branch\nactivate Git\nGit -> DB : Store commit SHA & metadata\nDB --> Git : Ack\ndeactivate Git\n\nalt Open Pull Request\n  Engineer -> Studio : Request vibe-coding review\n  Studio -> Git : Create Pull Request\n  Git -> AI : Analyze UML diff + prompts\n  AI --> Git : Risk report & refinements\n  Git --> Studio : Broadcast PR event (WS)\nelse Live Drafting\n  Studio -> Studio : Sync cursor line via WebSocket\nend\n\nnote over Engineer, DB : Merging updates the canonical prompt registry on main.\n@enduml",
+      "headSource": "@startuml\ntitle PineRung Prompt-to-PR Workflow\nautonumber\n' @prompt[system] Orchestrator: Coordinate UML diff checks, policy validation, and prompt extraction before PR merge.\n' @prompt[feature] Prompt Engine: Parse @prompt annotations and compile structured JSON task specs for vibe-coding.\n' @prompt[constraint] Security: Require at least one peer approval and zero syntax errors before enabling merge.\n' @prompt[test] Verification: Verify idempotent retry when WebSocket reconnects mid-review.\n\nactor Engineer\nparticipant \"PineRung Studio\" as Studio\nparticipant \"Go Git Server\" as Git\nparticipant \"Policy Gate\" as Gate\nparticipant \"Prompt Reviewer\" as AI\ndatabase \"PostgreSQL\" as DB\n\nEngineer -> Studio : Edit PlantUML & @prompt specs\nStudio -> Git : Push commit to branch\nactivate Git\nGit -> Gate : Validate syntax & approval rules\nGate --> Git : Checks passed\nGit -> DB : Store commit SHA & metadata\nDB --> Git : Ack\ndeactivate Git\n\nalt Open Pull Request\n  Engineer -> Studio : Request vibe-coding review\n  Studio -> Git : Create Pull Request\n  Git -> AI : Analyze UML diff + prompts\n  AI --> Git : Risk report & refinements\n  Git --> Studio : Broadcast PR event (WS)\nelse Live Drafting\n  Studio -> Studio : Sync cursor line via WebSocket\nend\n\nnote over Engineer, DB : Every approved UML change updates the canonical prompt pack.\n@enduml",
+      "status": "open",
+      "approvals": [],
+      "comments": [
+        {
+          "id": "cmt-1",
+          "author": "Elena Vance",
+          "role": "human",
+          "lineNumber": 6,
+          "body": "Good call adding the explicit merge constraint directive. Should we also note what HTTP code Policy Gate returns on failure?",
+          "createdAt": "2026-12-28T09:09:34.213Z"
+        }
+      ],
+      "createdAt": "2026-12-28T08:58:34.213Z",
+      "updatedAt": "2026-12-28T09:09:34.213Z"
+    },
+    {
+      "id": "pr-102",
+      "number": 15,
+      "diagramId": "diag-docker-stack",
+      "diagramTitle": "Docker Stack Topology",
+      "title": "Add Redis pub/sub for horizontal WebSocket sync",
+      "description": "Introduces a Redis container in the Data Layer so multiple Go API replicas can share live cursor positions and diagram edits.",
+      "author": "Elena Vance",
+      "sourceBranch": "feat/redis-fanout",
+      "targetBranch": "main",
+      "baseSource": "@startuml\ntitle PineRung Docker Stack\n' @prompt[system] Compose: Wire Vite frontend, Go backend, and PostgreSQL on a private bridge network.\n' @prompt[constraint] Networking: Expose only port 3000/8080 publicly; keep Postgres internal.\n\npackage \"Frontend Container\" {\n  component \"Vite React Studio\" as Web\n}\n\npackage \"Backend Container\" {\n  component \"Go API & WS Hub\" as API\n  component \"Git PR Engine\" as Git\n}\n\npackage \"Data Layer\" {\n  database \"PostgreSQL 16\" as PG\n}\n\ncloud \"Gemini API\" as Gemini\n\nWeb <--> API : REST + WebSocket\nAPI --> Git : Branch & diff ops\nAPI --> PG : Metadata & PRs\nAPI ..> Gemini : Server-side AI review\n@enduml",
+      "headSource": "@startuml\ntitle PineRung Docker Stack\n' @prompt[system] Compose: Wire Vite frontend, Go backend, Redis presence cache, and PostgreSQL on a private bridge network.\n' @prompt[constraint] Networking: Expose only reverse proxy ports publicly; isolate Postgres and Redis.\n' @prompt[feature] Scaling: Use Redis pub/sub to fan out WebSocket cursor updates across Go API replicas.\n\npackage \"Frontend Container\" {\n  component \"Vite React Studio\" as Web\n}\n\npackage \"Backend Container\" {\n  component \"Go API & WS Hub\" as API\n  component \"Git PR Engine\" as Git\n}\n\npackage \"Data Layer\" {\n  database \"PostgreSQL 16\" as PG\n  queue \"Redis Pub/Sub\" as Redis\n}\n\ncloud \"Gemini API\" as Gemini\n\nWeb <--> API : REST + WebSocket\nAPI --> Git : Branch & diff ops\nAPI --> PG : Metadata & PRs\nAPI <--> Redis : Multi-node WS sync\nAPI ..> Gemini : Server-side AI review\n@enduml",
+      "status": "approved",
+      "approvals": [
+        "David Park"
+      ],
+      "comments": [
+        {
+          "id": "cmt-2",
+          "author": "David Park",
+          "role": "human",
+          "lineNumber": 17,
+          "body": "Clean isolation inside the Data Layer package. Approved to merge once compose profile is updated.",
+          "createdAt": "2026-12-28T08:35:34.213Z"
+        }
+      ],
+      "createdAt": "2026-12-28T08:02:34.213Z",
+      "updatedAt": "2026-12-28T08:35:34.213Z"
+    }
+  ],
+  "changeNodes": [
+    {
+      "id": "cn-schema-01",
+      "changeId": "CHG-QUOTA-01",
+      "stackId": "stack-quotas",
+      "stackTitle": "Quotas multi-tenant & garde-fous IA",
+      "title": "Ajouter la table org_quotas et org_id",
+      "intent": "Poser le contrat PostgreSQL atomique avant la réécriture parallèle des couches API et UI.",
+      "layer": "schema",
+      "author": "Agent-Schema",
+      "authorKind": "agent",
+      "diagramId": "diag-postgres-schema",
+      "diagramTitle": "PostgreSQL Metadata Schema",
+      "parentIds": [],
+      "revision": 2,
+      "contentHash": "6c4192c04f63",
+      "baseSource": "@startuml\ntitle PineRung Metadata Schema\nentity diagrams {\n  * id : uuid\n  --\n  slug : varchar(120)\n  title : varchar(200)\n}\n@enduml",
+      "headSource": "@startuml\ntitle PineRung Metadata Schema\n' @prompt[constraint] Schema: Add tenant quotas table with unique org_id and atomic window counters.\nentity diagrams {\n  * id : uuid\n  --\n  slug : varchar(120)\n  title : varchar(200)\n  org_id : uuid\n}\n\nentity org_quotas {\n  * org_id : uuid\n  --\n  max_diagrams : integer\n  max_agent_runs_per_hour : integer\n  current_runs : integer\n  reset_at : timestamptz\n}\n\norg_quotas ||--o{ diagrams : limits\n@enduml",
+      "status": "ready",
+      "verificationStatus": "verified",
+      "checks": [
+        {
+          "id": "c1",
+          "label": "Syntaxe PlantUML",
+          "status": "passed",
+          "detail": "Bloc @startuml/@enduml valide."
+        },
+        {
+          "id": "c2",
+          "label": "Directives @prompt",
+          "status": "passed",
+          "detail": "1 contrainte SQL attachée."
+        },
+        {
+          "id": "c3",
+          "label": "Ancêtres vérifiés",
+          "status": "passed",
+          "detail": "Nœud racine du graphe."
+        }
+      ],
+      "aiNote": "Contrat de données stable. Index recommandé sur org_quotas(reset_at).",
+      "revisions": [
+        {
+          "rev": 1,
+          "contentHash": "822fa0d37923",
+          "author": "Agent-Schema",
+          "authorKind": "agent",
+          "note": "Création initiale de org_quotas",
+          "headSource": "@startuml\ntitle PineRung Metadata Schema\nentity diagrams {\n  * id : uuid\n  --\n  slug : varchar(120)\n  title : varchar(200)\n}\n@enduml",
+          "timestamp": "2026-12-28T08:28:58.215Z"
+        },
+        {
+          "rev": 2,
+          "contentHash": "6c4192c04f63",
+          "author": "Agent-Schema",
+          "authorKind": "agent",
+          "note": "Ajout de max_agent_runs_per_hour et reset_at",
+          "headSource": "@startuml\ntitle PineRung Metadata Schema\n' @prompt[constraint] Schema: Add tenant quotas table with unique org_id and atomic window counters.\nentity diagrams {\n  * id : uuid\n  --\n  slug : varchar(120)\n  title : varchar(200)\n  org_id : uuid\n}\n\nentity org_quotas {\n  * org_id : uuid\n  --\n  max_diagrams : integer\n  max_agent_runs_per_hour : integer\n  current_runs : integer\n  reset_at : timestamptz\n}\n\norg_quotas ||--o{ diagrams : limits\n@enduml",
+          "timestamp": "2026-12-28T09:36:58.215Z"
+        }
+      ],
+      "createdAt": "2026-12-28T08:28:58.215Z",
+      "updatedAt": "2026-12-28T09:36:58.215Z"
+    },
+    {
+      "id": "cn-api-02",
+      "changeId": "CHG-QUOTA-02",
+      "stackId": "stack-quotas",
+      "stackTitle": "Quotas multi-tenant & garde-fous IA",
+      "title": "Middleware Go de contrôle quota HTTP 429",
+      "intent": "Appliquer le contrôle atomique org_quotas avant chaque exécution d’agent ou création de diagramme.",
+      "layer": "backend",
+      "author": "Agent-Go-API",
+      "authorKind": "agent",
+      "diagramId": "diag-prompt-pr-flow",
+      "diagramTitle": "Prompt-to-PR Workflow",
+      "parentIds": [
+        "cn-schema-01"
+      ],
+      "revision": 1,
+      "contentHash": "782029fd1666",
+      "baseSource": "@startuml\ntitle Quota Guard API\nparticipant \"Client\" as C\nparticipant \"Go API\" as API\ndatabase \"PostgreSQL\" as DB\nC -> API : POST /api/diagrams\nAPI -> DB : INSERT diagram\nDB --> API : 201 Created\n@enduml",
+      "headSource": "@startuml\ntitle Quota Guard API\n' @prompt[feature] Go API: Enforce org_quotas check atomically before running AI agents or creating diagrams.\n' @prompt[test] Backend: Verify HTTP 429 QuotaExceeded payload returns retry_after_sec.\nparticipant \"Client\" as C\nparticipant \"Go API\" as API\nparticipant \"Quota Middleware\" as QM\ndatabase \"PostgreSQL\" as DB\nC -> API : POST /api/diagrams\nAPI -> QM : Check org_quotas(org_id)\nQM -> DB : SELECT max_agent_runs_per_hour, current_runs\nalt Under quota\n  DB --> QM : Allowed\n  QM --> API : Pass\n  API -> DB : INSERT diagram + increment current_runs\n  DB --> API : 201 Created\nelse Quota exceeded\n  DB --> QM : Limit reached\n  API --> C : 429 QuotaExceeded (retry_after_sec)\nend\n@enduml",
+      "status": "stacked",
+      "verificationStatus": "verified",
+      "checks": [
+        {
+          "id": "c1",
+          "label": "Syntaxe PlantUML",
+          "status": "passed",
+          "detail": "Séquence et bloc alt/else valides."
+        },
+        {
+          "id": "c2",
+          "label": "Directives @prompt",
+          "status": "passed",
+          "detail": "2 directives (feature + test)."
+        },
+        {
+          "id": "c3",
+          "label": "Ancêtres vérifiés",
+          "status": "passed",
+          "detail": "Dépendance CHG-QUOTA-01 vérifiée."
+        }
+      ],
+      "aiNote": "Référence cohérente à org_quotas.current_runs et max_agent_runs_per_hour.",
+      "revisions": [
+        {
+          "rev": 1,
+          "contentHash": "782029fd1666",
+          "author": "Agent-Go-API",
+          "authorKind": "agent",
+          "note": "Implémentation du middleware 429 QuotaExceeded",
+          "headSource": "@startuml\ntitle Quota Guard API\n' @prompt[feature] Go API: Enforce org_quotas check atomically before running AI agents or creating diagrams.\n' @prompt[test] Backend: Verify HTTP 429 QuotaExceeded payload returns retry_after_sec.\nparticipant \"Client\" as C\nparticipant \"Go API\" as API\nparticipant \"Quota Middleware\" as QM\ndatabase \"PostgreSQL\" as DB\nC -> API : POST /api/diagrams\nAPI -> QM : Check org_quotas(org_id)\nQM -> DB : SELECT max_agent_runs_per_hour, current_runs\nalt Under quota\n  DB --> QM : Allowed\n  QM --> API : Pass\n  API -> DB : INSERT diagram + increment current_runs\n  DB --> API : 201 Created\nelse Quota exceeded\n  DB --> QM : Limit reached\n  API --> C : 429 QuotaExceeded (retry_after_sec)\nend\n@enduml",
+          "timestamp": "2026-12-28T09:43:58.215Z"
+        }
+      ],
+      "createdAt": "2026-12-28T09:43:58.215Z",
+      "updatedAt": "2026-12-28T09:43:58.215Z"
+    },
+    {
+      "id": "cn-ui-03",
+      "changeId": "CHG-QUOTA-03",
+      "stackId": "stack-quotas",
+      "stackTitle": "Quotas multi-tenant & garde-fous IA",
+      "title": "Jauge de quota & bannière 429 dans Vite",
+      "intent": "Développer en parallèle la couche UI consommant le contrat QuotaExceeded sans bloquer Agent-Go-API.",
+      "layer": "frontend",
+      "author": "Agent-Vite-UI",
+      "authorKind": "agent",
+      "diagramId": "diag-docker-stack",
+      "diagramTitle": "Docker Stack Topology",
+      "parentIds": [
+        "cn-schema-01"
+      ],
+      "revision": 1,
+      "contentHash": "a36bf2149d42",
+      "baseSource": "@startuml\ntitle Quota Admin Panel\n[Workspace Header] --> [New Diagram CTA]\n@enduml",
+      "headSource": "@startuml\ntitle Quota Admin Panel\n' @prompt[feature] Vite UI: Display real-time org quota consumption bar and actionable 429 retry banner.\npackage \"Frontend Container\" {\n  component \"Quota Meter Widget\" as Meter\n  component \"New Diagram Modal\" as Modal\n  component \"429 Retry Banner\" as Banner\n}\nMeter --> Modal : disables when limit reached\nModal ..> Banner : renders on QuotaExceeded\n@enduml",
+      "status": "stacked",
+      "verificationStatus": "conflict",
+      "checks": [
+        {
+          "id": "c1",
+          "label": "Syntaxe PlantUML",
+          "status": "passed",
+          "detail": "Composants valides."
+        },
+        {
+          "id": "c2",
+          "label": "Directives @prompt",
+          "status": "passed",
+          "detail": "1 directive UI présente."
+        },
+        {
+          "id": "conflicts",
+          "label": "Conflits de première classe",
+          "status": "failed",
+          "detail": "1 conflit embarqué (reset_at). L’empilement reste non bloquant."
+        },
+        {
+          "id": "c3",
+          "label": "Cohérence Inter-Couches",
+          "status": "pending",
+          "detail": "Contrat upstream CHG-QUOTA-01 mis à jour (r2). Re-vérifier."
+        }
+      ],
+      "aiNote": "En attente de re-vérification face au champ reset_at ajouté en révision 2 du schéma.",
+      "revisions": [
+        {
+          "rev": 1,
+          "contentHash": "a36bf2149d42",
+          "author": "Agent-Vite-UI",
+          "authorKind": "agent",
+          "note": "Ajout de Quota Meter Widget et 429 Retry Banner",
+          "headSource": "@startuml\ntitle Quota Admin Panel\n' @prompt[feature] Vite UI: Display real-time org quota consumption bar and actionable 429 retry banner.\npackage \"Frontend Container\" {\n  component \"Quota Meter Widget\" as Meter\n  component \"New Diagram Modal\" as Modal\n  component \"429 Retry Banner\" as Banner\n}\nMeter --> Modal : disables when limit reached\nModal ..> Banner : renders on QuotaExceeded\n@enduml",
+          "timestamp": "2026-12-28T09:30:58.215Z"
+        }
+      ],
+      "createdAt": "2026-12-28T09:30:58.215Z",
+      "updatedAt": "2026-12-28T09:38:58.215Z",
+      "conflicts": [
+        {
+          "id": "cfl-quota-reset-at",
+          "symbol": "reset_at",
+          "upstreamChangeId": "CHG-QUOTA-01",
+          "upstreamRev": 2,
+          "summary": "Le contrat upstream expose reset_at (timestamptz), mais le composant UI 429 Retry Banner ne consomme que retry_after_sec.",
+          "baseLine": "org_quotas { max_agent_runs_per_hour, current_runs }",
+          "upstreamLine": "org_quotas { max_agent_runs_per_hour, current_runs, reset_at : timestamptz }",
+          "localLine": "component \"429 Retry Banner\" as Banner (retry_after_sec sans reset_at)",
+          "resolved": false
+        }
+      ]
+    },
+    {
+      "id": "cn-gate-04",
+      "changeId": "CHG-QUOTA-04",
+      "stackId": "stack-quotas",
+      "stackTitle": "Quotas multi-tenant & garde-fous IA",
+      "title": "Barrière d’intégration bout-en-bout (BPM)",
+      "intent": "Converger les couches parallèles Schema + Go API + Vite UI dans une vérification atomique avant atterrissage.",
+      "layer": "spec",
+      "author": "Elena Vance",
+      "authorKind": "human",
+      "diagramId": "diag-bpm-raci-order",
+      "diagramTitle": "Validation Commande (BPM)",
+      "parentIds": [
+        "cn-api-02",
+        "cn-ui-03"
+      ],
+      "revision": 1,
+      "contentHash": "ccd0ebdfa080",
+      "baseSource": "@startuml\ntitle End-to-End Quota Flow\nstart\n:User triggers agent run;\nstop\n@enduml",
+      "headSource": "@startuml\ntitle End-to-End Quota Flow\n' @prompt[system] Integration: Confirm schema field org_id, API 429 response, and UI Quota Meter share identical contract keys.\n|Client UI|\nstart\n:Submit AI stack request;\n:Handle 429 QuotaExceeded banner;\n\n|Go API|\n:Read org_quotas.current_runs;\nif (Quota available?) then (yes)\n  :Execute agent & commit ChangeNode;\nelse (no)\n  :Return 429 + retry_after_sec;\nendif\n\n|PostgreSQL|\n:Persist atomic counter update;\nstop\n@enduml",
+      "status": "stacked",
+      "verificationStatus": "pending",
+      "checks": [
+        {
+          "id": "c1",
+          "label": "Syntaxe PlantUML",
+          "status": "passed",
+          "detail": "Swimlanes BPM valides."
+        },
+        {
+          "id": "c2",
+          "label": "Ancêtres vérifiés",
+          "status": "pending",
+          "detail": "En attente de CHG-QUOTA-03 (stale)."
+        },
+        {
+          "id": "c3",
+          "label": "Revue Humaine",
+          "status": "pending",
+          "detail": "Validation finale requise avant land atomique."
+        }
+      ],
+      "revisions": [
+        {
+          "rev": 1,
+          "contentHash": "ccd0ebdfa080",
+          "author": "Elena Vance",
+          "authorKind": "human",
+          "note": "Création de la porte d’intégration inter-couches",
+          "headSource": "@startuml\ntitle End-to-End Quota Flow\n' @prompt[system] Integration: Confirm schema field org_id, API 429 response, and UI Quota Meter share identical contract keys.\n|Client UI|\nstart\n:Submit AI stack request;\n:Handle 429 QuotaExceeded banner;\n\n|Go API|\n:Read org_quotas.current_runs;\nif (Quota available?) then (yes)\n  :Execute agent & commit ChangeNode;\nelse (no)\n  :Return 429 + retry_after_sec;\nendif\n\n|PostgreSQL|\n:Persist atomic counter update;\nstop\n@enduml",
+          "timestamp": "2026-12-28T09:53:58.215Z"
+        }
+      ],
+      "createdAt": "2026-12-28T09:53:58.215Z",
+      "updatedAt": "2026-12-28T09:53:58.215Z"
+    }
+  ],
+  "opLog": [
+    {
+      "opId": "op-seed0001",
+      "action": "seed",
+      "description": "Initialisation du workspace colocalisé (.jj / .git) et de la stack quotas.",
+      "actor": "PineRung Engine",
+      "actorKind": "agent",
+      "timestamp": "2026-12-28T10:25:39.939Z",
+      "canUndo": false,
+      "snapshotBefore": [
+        {
+          "id": "cn-schema-01",
+          "changeId": "CHG-QUOTA-01",
+          "stackId": "stack-quotas",
+          "stackTitle": "Quotas multi-tenant & garde-fous IA",
+          "title": "Ajouter la table org_quotas et org_id",
+          "intent": "Poser le contrat PostgreSQL atomique avant la réécriture parallèle des couches API et UI.",
+          "layer": "schema",
+          "author": "Agent-Schema",
+          "authorKind": "agent",
+          "diagramId": "diag-postgres-schema",
+          "diagramTitle": "PostgreSQL Metadata Schema",
+          "parentIds": [],
+          "revision": 2,
+          "contentHash": "6c4192c04f63",
+          "baseSource": "@startuml\ntitle PineRung Metadata Schema\nentity diagrams {\n  * id : uuid\n  --\n  slug : varchar(120)\n  title : varchar(200)\n}\n@enduml",
+          "headSource": "@startuml\ntitle PineRung Metadata Schema\n' @prompt[constraint] Schema: Add tenant quotas table with unique org_id and atomic window counters.\nentity diagrams {\n  * id : uuid\n  --\n  slug : varchar(120)\n  title : varchar(200)\n  org_id : uuid\n}\n\nentity org_quotas {\n  * org_id : uuid\n  --\n  max_diagrams : integer\n  max_agent_runs_per_hour : integer\n  current_runs : integer\n  reset_at : timestamptz\n}\n\norg_quotas ||--o{ diagrams : limits\n@enduml",
+          "status": "ready",
+          "verificationStatus": "verified",
+          "checks": [
+            {
+              "id": "c1",
+              "label": "Syntaxe PlantUML",
+              "status": "passed",
+              "detail": "Bloc @startuml/@enduml valide."
+            },
+            {
+              "id": "c2",
+              "label": "Directives @prompt",
+              "status": "passed",
+              "detail": "1 contrainte SQL attachée."
+            },
+            {
+              "id": "c3",
+              "label": "Ancêtres vérifiés",
+              "status": "passed",
+              "detail": "Nœud racine du graphe."
+            }
+          ],
+          "aiNote": "Contrat de données stable. Index recommandé sur org_quotas(reset_at).",
+          "revisions": [
+            {
+              "rev": 1,
+              "contentHash": "822fa0d37923",
+              "author": "Agent-Schema",
+              "authorKind": "agent",
+              "note": "Création initiale de org_quotas",
+              "headSource": "@startuml\ntitle PineRung Metadata Schema\nentity diagrams {\n  * id : uuid\n  --\n  slug : varchar(120)\n  title : varchar(200)\n}\n@enduml",
+              "timestamp": "2026-12-28T08:28:58.215Z"
+            },
+            {
+              "rev": 2,
+              "contentHash": "6c4192c04f63",
+              "author": "Agent-Schema",
+              "authorKind": "agent",
+              "note": "Ajout de max_agent_runs_per_hour et reset_at",
+              "headSource": "@startuml\ntitle PineRung Metadata Schema\n' @prompt[constraint] Schema: Add tenant quotas table with unique org_id and atomic window counters.\nentity diagrams {\n  * id : uuid\n  --\n  slug : varchar(120)\n  title : varchar(200)\n  org_id : uuid\n}\n\nentity org_quotas {\n  * org_id : uuid\n  --\n  max_diagrams : integer\n  max_agent_runs_per_hour : integer\n  current_runs : integer\n  reset_at : timestamptz\n}\n\norg_quotas ||--o{ diagrams : limits\n@enduml",
+              "timestamp": "2026-12-28T09:36:58.215Z"
+            }
+          ],
+          "createdAt": "2026-12-28T08:28:58.215Z",
+          "updatedAt": "2026-12-28T09:36:58.215Z"
+        },
+        {
+          "id": "cn-api-02",
+          "changeId": "CHG-QUOTA-02",
+          "stackId": "stack-quotas",
+          "stackTitle": "Quotas multi-tenant & garde-fous IA",
+          "title": "Middleware Go de contrôle quota HTTP 429",
+          "intent": "Appliquer le contrôle atomique org_quotas avant chaque exécution d’agent ou création de diagramme.",
+          "layer": "backend",
+          "author": "Agent-Go-API",
+          "authorKind": "agent",
+          "diagramId": "diag-prompt-pr-flow",
+          "diagramTitle": "Prompt-to-PR Workflow",
+          "parentIds": [
+            "cn-schema-01"
+          ],
+          "revision": 1,
+          "contentHash": "782029fd1666",
+          "baseSource": "@startuml\ntitle Quota Guard API\nparticipant \"Client\" as C\nparticipant \"Go API\" as API\ndatabase \"PostgreSQL\" as DB\nC -> API : POST /api/diagrams\nAPI -> DB : INSERT diagram\nDB --> API : 201 Created\n@enduml",
+          "headSource": "@startuml\ntitle Quota Guard API\n' @prompt[feature] Go API: Enforce org_quotas check atomically before running AI agents or creating diagrams.\n' @prompt[test] Backend: Verify HTTP 429 QuotaExceeded payload returns retry_after_sec.\nparticipant \"Client\" as C\nparticipant \"Go API\" as API\nparticipant \"Quota Middleware\" as QM\ndatabase \"PostgreSQL\" as DB\nC -> API : POST /api/diagrams\nAPI -> QM : Check org_quotas(org_id)\nQM -> DB : SELECT max_agent_runs_per_hour, current_runs\nalt Under quota\n  DB --> QM : Allowed\n  QM --> API : Pass\n  API -> DB : INSERT diagram + increment current_runs\n  DB --> API : 201 Created\nelse Quota exceeded\n  DB --> QM : Limit reached\n  API --> C : 429 QuotaExceeded (retry_after_sec)\nend\n@enduml",
+          "status": "stacked",
+          "verificationStatus": "verified",
+          "checks": [
+            {
+              "id": "c1",
+              "label": "Syntaxe PlantUML",
+              "status": "passed",
+              "detail": "Séquence et bloc alt/else valides."
+            },
+            {
+              "id": "c2",
+              "label": "Directives @prompt",
+              "status": "passed",
+              "detail": "2 directives (feature + test)."
+            },
+            {
+              "id": "c3",
+              "label": "Ancêtres vérifiés",
+              "status": "passed",
+              "detail": "Dépendance CHG-QUOTA-01 vérifiée."
+            }
+          ],
+          "aiNote": "Référence cohérente à org_quotas.current_runs et max_agent_runs_per_hour.",
+          "revisions": [
+            {
+              "rev": 1,
+              "contentHash": "782029fd1666",
+              "author": "Agent-Go-API",
+              "authorKind": "agent",
+              "note": "Implémentation du middleware 429 QuotaExceeded",
+              "headSource": "@startuml\ntitle Quota Guard API\n' @prompt[feature] Go API: Enforce org_quotas check atomically before running AI agents or creating diagrams.\n' @prompt[test] Backend: Verify HTTP 429 QuotaExceeded payload returns retry_after_sec.\nparticipant \"Client\" as C\nparticipant \"Go API\" as API\nparticipant \"Quota Middleware\" as QM\ndatabase \"PostgreSQL\" as DB\nC -> API : POST /api/diagrams\nAPI -> QM : Check org_quotas(org_id)\nQM -> DB : SELECT max_agent_runs_per_hour, current_runs\nalt Under quota\n  DB --> QM : Allowed\n  QM --> API : Pass\n  API -> DB : INSERT diagram + increment current_runs\n  DB --> API : 201 Created\nelse Quota exceeded\n  DB --> QM : Limit reached\n  API --> C : 429 QuotaExceeded (retry_after_sec)\nend\n@enduml",
+              "timestamp": "2026-12-28T09:43:58.215Z"
+            }
+          ],
+          "createdAt": "2026-12-28T09:43:58.215Z",
+          "updatedAt": "2026-12-28T09:43:58.215Z"
+        },
+        {
+          "id": "cn-ui-03",
+          "changeId": "CHG-QUOTA-03",
+          "stackId": "stack-quotas",
+          "stackTitle": "Quotas multi-tenant & garde-fous IA",
+          "title": "Jauge de quota & bannière 429 dans Vite",
+          "intent": "Développer en parallèle la couche UI consommant le contrat QuotaExceeded sans bloquer Agent-Go-API.",
+          "layer": "frontend",
+          "author": "Agent-Vite-UI",
+          "authorKind": "agent",
+          "diagramId": "diag-docker-stack",
+          "diagramTitle": "Docker Stack Topology",
+          "parentIds": [
+            "cn-schema-01"
+          ],
+          "revision": 1,
+          "contentHash": "a36bf2149d42",
+          "baseSource": "@startuml\ntitle Quota Admin Panel\n[Workspace Header] --> [New Diagram CTA]\n@enduml",
+          "headSource": "@startuml\ntitle Quota Admin Panel\n' @prompt[feature] Vite UI: Display real-time org quota consumption bar and actionable 429 retry banner.\npackage \"Frontend Container\" {\n  component \"Quota Meter Widget\" as Meter\n  component \"New Diagram Modal\" as Modal\n  component \"429 Retry Banner\" as Banner\n}\nMeter --> Modal : disables when limit reached\nModal ..> Banner : renders on QuotaExceeded\n@enduml",
+          "status": "stacked",
+          "verificationStatus": "conflict",
+          "checks": [
+            {
+              "id": "c1",
+              "label": "Syntaxe PlantUML",
+              "status": "passed",
+              "detail": "Composants valides."
+            },
+            {
+              "id": "c2",
+              "label": "Directives @prompt",
+              "status": "passed",
+              "detail": "1 directive UI présente."
+            },
+            {
+              "id": "conflicts",
+              "label": "Conflits de première classe",
+              "status": "failed",
+              "detail": "1 conflit embarqué (reset_at). L’empilement reste non bloquant."
+            },
+            {
+              "id": "c3",
+              "label": "Cohérence Inter-Couches",
+              "status": "pending",
+              "detail": "Contrat upstream CHG-QUOTA-01 mis à jour (r2). Re-vérifier."
+            }
+          ],
+          "aiNote": "En attente de re-vérification face au champ reset_at ajouté en révision 2 du schéma.",
+          "revisions": [
+            {
+              "rev": 1,
+              "contentHash": "a36bf2149d42",
+              "author": "Agent-Vite-UI",
+              "authorKind": "agent",
+              "note": "Ajout de Quota Meter Widget et 429 Retry Banner",
+              "headSource": "@startuml\ntitle Quota Admin Panel\n' @prompt[feature] Vite UI: Display real-time org quota consumption bar and actionable 429 retry banner.\npackage \"Frontend Container\" {\n  component \"Quota Meter Widget\" as Meter\n  component \"New Diagram Modal\" as Modal\n  component \"429 Retry Banner\" as Banner\n}\nMeter --> Modal : disables when limit reached\nModal ..> Banner : renders on QuotaExceeded\n@enduml",
+              "timestamp": "2026-12-28T09:30:58.215Z"
+            }
+          ],
+          "createdAt": "2026-12-28T09:30:58.215Z",
+          "updatedAt": "2026-12-28T09:38:58.215Z",
+          "conflicts": [
+            {
+              "id": "cfl-quota-reset-at",
+              "symbol": "reset_at",
+              "upstreamChangeId": "CHG-QUOTA-01",
+              "upstreamRev": 2,
+              "summary": "Le contrat upstream expose reset_at (timestamptz), mais le composant UI 429 Retry Banner ne consomme que retry_after_sec.",
+              "baseLine": "org_quotas { max_agent_runs_per_hour, current_runs }",
+              "upstreamLine": "org_quotas { max_agent_runs_per_hour, current_runs, reset_at : timestamptz }",
+              "localLine": "component \"429 Retry Banner\" as Banner (retry_after_sec sans reset_at)",
+              "resolved": false
+            }
+          ]
+        },
+        {
+          "id": "cn-gate-04",
+          "changeId": "CHG-QUOTA-04",
+          "stackId": "stack-quotas",
+          "stackTitle": "Quotas multi-tenant & garde-fous IA",
+          "title": "Barrière d’intégration bout-en-bout (BPM)",
+          "intent": "Converger les couches parallèles Schema + Go API + Vite UI dans une vérification atomique avant atterrissage.",
+          "layer": "spec",
+          "author": "Elena Vance",
+          "authorKind": "human",
+          "diagramId": "diag-bpm-raci-order",
+          "diagramTitle": "Validation Commande (BPM)",
+          "parentIds": [
+            "cn-api-02",
+            "cn-ui-03"
+          ],
+          "revision": 1,
+          "contentHash": "ccd0ebdfa080",
+          "baseSource": "@startuml\ntitle End-to-End Quota Flow\nstart\n:User triggers agent run;\nstop\n@enduml",
+          "headSource": "@startuml\ntitle End-to-End Quota Flow\n' @prompt[system] Integration: Confirm schema field org_id, API 429 response, and UI Quota Meter share identical contract keys.\n|Client UI|\nstart\n:Submit AI stack request;\n:Handle 429 QuotaExceeded banner;\n\n|Go API|\n:Read org_quotas.current_runs;\nif (Quota available?) then (yes)\n  :Execute agent & commit ChangeNode;\nelse (no)\n  :Return 429 + retry_after_sec;\nendif\n\n|PostgreSQL|\n:Persist atomic counter update;\nstop\n@enduml",
+          "status": "stacked",
+          "verificationStatus": "pending",
+          "checks": [
+            {
+              "id": "c1",
+              "label": "Syntaxe PlantUML",
+              "status": "passed",
+              "detail": "Swimlanes BPM valides."
+            },
+            {
+              "id": "c2",
+              "label": "Ancêtres vérifiés",
+              "status": "pending",
+              "detail": "En attente de CHG-QUOTA-03 (stale)."
+            },
+            {
+              "id": "c3",
+              "label": "Revue Humaine",
+              "status": "pending",
+              "detail": "Validation finale requise avant land atomique."
+            }
+          ],
+          "revisions": [
+            {
+              "rev": 1,
+              "contentHash": "ccd0ebdfa080",
+              "author": "Elena Vance",
+              "authorKind": "human",
+              "note": "Création de la porte d’intégration inter-couches",
+              "headSource": "@startuml\ntitle End-to-End Quota Flow\n' @prompt[system] Integration: Confirm schema field org_id, API 429 response, and UI Quota Meter share identical contract keys.\n|Client UI|\nstart\n:Submit AI stack request;\n:Handle 429 QuotaExceeded banner;\n\n|Go API|\n:Read org_quotas.current_runs;\nif (Quota available?) then (yes)\n  :Execute agent & commit ChangeNode;\nelse (no)\n  :Return 429 + retry_after_sec;\nendif\n\n|PostgreSQL|\n:Persist atomic counter update;\nstop\n@enduml",
+              "timestamp": "2026-12-28T09:53:58.215Z"
+            }
+          ],
+          "createdAt": "2026-12-28T09:53:58.215Z",
+          "updatedAt": "2026-12-28T09:53:58.215Z"
+        }
+      ]
+    }
+  ]
+}
