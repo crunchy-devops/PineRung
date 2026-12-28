@@ -15,6 +15,18 @@ import {
   verifyChangeGraphCoherence,
 } from './server/ai.ts';
 import { store } from './server/store.ts';
+import {
+  beginFirstRunSetup,
+  extractBearerToken,
+  getActiveGitIdentity,
+  getAuthStatus,
+  loginPasswordStep,
+  revokeSessionToken,
+  verifyFirstRunTotp,
+  verifyLoginTotp,
+  verifySessionToken,
+} from './server/auth.ts';
+import type { AuthUser } from './src/shared/types.ts';
 
 const PORT = Number(process.env.PORT || 3000);
 const isProd = process.env.NODE_ENV === 'production';
@@ -33,8 +45,9 @@ async function startServer() {
   const server = http.createServer(app);
   const wss = new WebSocketServer({ server, path: '/ws' });
 
-  // Active WebSocket collaborators
+  // Active WebSocket collaborators and optional verified 2FA session binding
   const clients = new Map<WebSocket, CollaboratorPresence>();
+  const socketUsers = new Map<WebSocket, AuthUser>();
 
   const broadcast = (msg: WSMessage, exclude?: WebSocket) => {
     const raw = JSON.stringify(msg);
@@ -71,8 +84,20 @@ async function startServer() {
         const presence = clients.get(ws);
         if (!presence) return;
 
-        if (msg.type === 'presence:join') {
-          presence.name = String(msg.name || presence.name).slice(0, 32);
+        if (msg.type === 'auth:bind') {
+          const token = typeof msg.token === 'string' ? msg.token : undefined;
+          const user = verifySessionToken(token);
+          if (user) {
+            socketUsers.set(ws, user);
+            presence.name = user.gitIdentity;
+            presence.lastActive = Date.now();
+            broadcastPresence();
+          } else {
+            socketUsers.delete(ws);
+          }
+        } else if (msg.type === 'presence:join') {
+          const bound = socketUsers.get(ws);
+          presence.name = bound ? bound.gitIdentity : String(msg.name || presence.name).slice(0, 64);
           presence.diagramId = String(msg.diagramId || '');
           presence.branch = String(msg.branch || 'main');
           presence.cursorLine = Number(msg.cursorLine || 1);
@@ -96,10 +121,11 @@ async function startServer() {
             ws
           );
         } else if (msg.type === 'doc:update') {
+          const bound = socketUsers.get(ws);
           const diagramId = String(msg.diagramId || '');
           const branch = String(msg.branch || 'main');
           const source = String(msg.source ?? '');
-          const updatedBy = String(msg.updatedBy || presence.name);
+          const updatedBy = bound ? bound.gitIdentity : String(msg.updatedBy || presence.name);
           const updated = store.updateBranchSource(diagramId, branch, source, updatedBy);
           if (updated) {
             broadcast(
@@ -123,8 +149,98 @@ async function startServer() {
 
     ws.on('close', () => {
       clients.delete(ws);
+      socketUsers.delete(ws);
       broadcastPresence();
     });
+  });
+
+  // --- Auth 2FA (TOTP) & Background Git Identity Propagation ---
+  const getRequestUser = (req: express.Request): AuthUser | null => {
+    const token = extractBearerToken(req.header('authorization'));
+    return verifySessionToken(token);
+  };
+
+  // Once a 2FA account is enrolled, require a valid Bearer session on protected mutations.
+  const ensureAuthorized = (req: express.Request, res: express.Response): AuthUser | null => {
+    const user = getRequestUser(req);
+    if (user) return user;
+    if (getAuthStatus().hasUsers) {
+      res.status(401).json({ error: 'Session 2FA requise pour cette action Git.' });
+      return null;
+    }
+    return null;
+  };
+
+  const resolveGitActor = (req: express.Request, fallback: string): string => {
+    const user = getRequestUser(req);
+    return user ? user.gitIdentity : fallback;
+  };
+
+  app.get('/api/auth/status', (_req, res) => {
+    res.json(getAuthStatus());
+  });
+
+  app.get('/api/auth/me', (req, res) => {
+    const user = getRequestUser(req);
+    if (!user) {
+      res.status(401).json({ error: 'Non authentifié.' });
+      return;
+    }
+    res.json({ user, gitIdentity: getActiveGitIdentity() });
+  });
+
+  app.post('/api/auth/setup', async (req, res) => {
+    try {
+      const { name, email, password } = (req.body ?? {}) as {
+        name?: string;
+        email?: string;
+        password?: string;
+      };
+      const result = await beginFirstRunSetup({
+        name: String(name || ''),
+        email: String(email || ''),
+        password: String(password || ''),
+      });
+      res.status(201).json(result);
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Échec de configuration 2FA.' });
+    }
+  });
+
+  app.post('/api/auth/verify-setup', (req, res) => {
+    try {
+      const { pendingToken, code } = (req.body ?? {}) as { pendingToken?: string; code?: string };
+      const result = verifyFirstRunTotp(String(pendingToken || ''), String(code || ''));
+      res.json(result);
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Code 2FA invalide.' });
+    }
+  });
+
+  app.post('/api/auth/login', (req, res) => {
+    try {
+      const { email, password } = (req.body ?? {}) as { email?: string; password?: string };
+      const result = loginPasswordStep(String(email || ''), String(password || ''));
+      res.json(result);
+    } catch (err) {
+      res.status(401).json({ error: err instanceof Error ? err.message : 'Identifiants invalides.' });
+    }
+  });
+
+  app.post('/api/auth/verify-2fa', (req, res) => {
+    try {
+      const { pendingToken, code } = (req.body ?? {}) as { pendingToken?: string; code?: string };
+      const result = verifyLoginTotp(String(pendingToken || ''), String(code || ''));
+      res.json(result);
+    } catch (err) {
+      res.status(401).json({ error: err instanceof Error ? err.message : 'Code 2FA incorrect.' });
+    }
+  });
+
+  app.post('/api/auth/logout', (req, res) => {
+    const token = extractBearerToken(req.header('authorization'));
+    revokeSessionToken(token);
+    res.json({ ok: true });
   });
 
   // --- REST API Routes ---
@@ -132,8 +248,18 @@ async function startServer() {
     res.json({ ...store.getSnapshot(), version: store.getVersion() });
   });
 
+  app.post('/api/workspace/reset', (req, res) => {
+    if (getAuthStatus().hasUsers && !ensureAuthorized(req, res)) return;
+    const { projectName } = (req.body ?? {}) as { projectName?: string };
+    const safeName = typeof projectName === 'string' ? projectName.trim().slice(0, 80) : '';
+    const nextState = store.resetToEmptyProject(safeName || 'Nouveau projet');
+    broadcast({ type: 'workspace:reset', state: nextState });
+    res.json(nextState);
+  });
+
   app.post('/api/diagrams', (req, res) => {
     try {
+      if (getAuthStatus().hasUsers && !ensureAuthorized(req, res)) return;
       const { title, description, type, source, author, tags } = req.body as {
         title?: string;
         description?: string;
@@ -151,7 +277,7 @@ async function startServer() {
         description: description || '',
         type: type || 'sequence',
         source: source || '@startuml\n@enduml',
-        author: author || 'Engineer',
+        author: resolveGitActor(req, author || 'Engineer'),
         tags,
       });
       broadcast({ type: 'doc:created', diagram: doc });
@@ -162,6 +288,7 @@ async function startServer() {
   });
 
   app.delete('/api/diagrams/:id', (req, res) => {
+    if (getAuthStatus().hasUsers && !ensureAuthorized(req, res)) return;
     const ok = store.deleteDiagram(req.params.id);
     if (!ok) {
       res.status(404).json({ error: 'Diagram not found.' });
@@ -172,12 +299,14 @@ async function startServer() {
   });
 
   app.put('/api/diagrams/:id/branches/:branch', (req, res) => {
+    if (getAuthStatus().hasUsers && !ensureAuthorized(req, res)) return;
     const { source, author } = req.body as { source?: string; author?: string };
+    const effectiveAuthor = resolveGitActor(req, String(author || 'Engineer'));
     const result = store.updateBranchSource(
       req.params.id,
       decodeURIComponent(req.params.branch),
       String(source ?? ''),
-      String(author || 'Engineer')
+      effectiveAuthor
     );
     if (!result) {
       res.status(404).json({ error: 'Diagram not found.' });
@@ -188,7 +317,7 @@ async function startServer() {
       diagramId: req.params.id,
       branch: decodeURIComponent(req.params.branch),
       source: String(source ?? ''),
-      updatedBy: String(author || 'Engineer'),
+      updatedBy: effectiveAuthor,
       version: result.version,
       updatedAt: result.updatedAt,
     });
@@ -197,8 +326,14 @@ async function startServer() {
 
   app.post('/api/diagrams/:id/branches', (req, res) => {
     try {
+      if (getAuthStatus().hasUsers && !ensureAuthorized(req, res)) return;
       const { name, fromBranch, author } = req.body as { name?: string; fromBranch?: string; author?: string };
-      const result = store.createBranch(req.params.id, name || '', fromBranch || 'main', author || 'Engineer');
+      const result = store.createBranch(
+        req.params.id,
+        name || '',
+        fromBranch || 'main',
+        resolveGitActor(req, author || 'Engineer')
+      );
       if (!result) {
         res.status(404).json({ error: 'Diagram not found.' });
         return;
@@ -212,6 +347,7 @@ async function startServer() {
 
   app.post('/api/diagrams/:id/commits', (req, res) => {
     try {
+      if (getAuthStatus().hasUsers && !ensureAuthorized(req, res)) return;
       const { branch, message, author, source } = req.body as {
         branch?: string;
         message?: string;
@@ -222,7 +358,7 @@ async function startServer() {
         req.params.id,
         branch || 'main',
         message || 'Update diagram',
-        author || 'Engineer',
+        resolveGitActor(req, author || 'Engineer'),
         String(source ?? '')
       );
       if (!result) {
@@ -245,6 +381,7 @@ async function startServer() {
   // --- Pull Requests ---
   app.post('/api/prs', (req, res) => {
     try {
+      if (getAuthStatus().hasUsers && !ensureAuthorized(req, res)) return;
       const { diagramId, title, description, author, sourceBranch, targetBranch } = req.body as {
         diagramId: string;
         title: string;
@@ -257,7 +394,7 @@ async function startServer() {
         diagramId,
         title,
         description: description || '',
-        author: author || 'Engineer',
+        author: resolveGitActor(req, author || 'Engineer'),
         sourceBranch,
         targetBranch: targetBranch || 'main',
       });
@@ -269,13 +406,14 @@ async function startServer() {
   });
 
   app.post('/api/prs/:id/comments', (req, res) => {
+    if (getAuthStatus().hasUsers && !ensureAuthorized(req, res)) return;
     const { author, body, lineNumber } = req.body as { author?: string; body?: string; lineNumber?: number | null };
     if (!body?.trim()) {
       res.status(400).json({ error: 'Comment body is required.' });
       return;
     }
     const pr = store.addPRComment(req.params.id, {
-      author: author || 'Reviewer',
+      author: resolveGitActor(req, author || 'Reviewer'),
       role: 'human',
       body: body.trim(),
       lineNumber: typeof lineNumber === 'number' ? lineNumber : null,
@@ -289,13 +427,14 @@ async function startServer() {
   });
 
   app.post('/api/prs/:id/status', (req, res) => {
+    if (getAuthStatus().hasUsers && !ensureAuthorized(req, res)) return;
     const { status, reviewer } = req.body as { status?: PRStatus; reviewer?: string };
     const allowed: PRStatus[] = ['open', 'changes_requested', 'approved', 'closed'];
     if (!status || !allowed.includes(status)) {
       res.status(400).json({ error: 'Invalid PR status.' });
       return;
     }
-    const pr = store.updatePRStatus(req.params.id, status, reviewer || 'Reviewer');
+    const pr = store.updatePRStatus(req.params.id, status, resolveGitActor(req, reviewer || 'Reviewer'));
     if (!pr) {
       res.status(404).json({ error: 'Pull request not found.' });
       return;
@@ -305,8 +444,9 @@ async function startServer() {
   });
 
   app.post('/api/prs/:id/merge', (req, res) => {
+    if (getAuthStatus().hasUsers && !ensureAuthorized(req, res)) return;
     const { author } = req.body as { author?: string };
-    const result = store.mergePR(req.params.id, author || 'Maintainer');
+    const result = store.mergePR(req.params.id, resolveGitActor(req, author || 'Maintainer'));
     if (!result) {
       res.status(400).json({ error: 'Pull request cannot be merged or was not found.' });
       return;
@@ -420,10 +560,12 @@ async function startServer() {
         res.status(403).json({ error: `Jeton révoqué pour ${agent.name} — écriture bloquée.` });
         return;
       }
+      if (!agent && getAuthStatus().hasUsers && !ensureAuthorized(req, res)) return;
+      const effectiveAuthor = agent ? actorName : resolveGitActor(req, actorName);
       store.addChangeRevision(req.params.id, {
         headSource: String(headSource ?? ''),
         note: String(note || 'Mise à jour du contrat'),
-        author: actorName,
+        author: effectiveAuthor,
         authorKind: authorKind === 'agent' || Boolean(agent) ? 'agent' : 'human',
       });
       store.scanSemanticConflicts();
@@ -452,7 +594,8 @@ async function startServer() {
         });
         return;
       }
-      store.approveNode(req.params.id, actorName);
+      if (getAuthStatus().hasUsers && !ensureAuthorized(req, res)) return;
+      store.approveNode(req.params.id, resolveGitActor(req, actorName));
       const bundle = store.getTrustBundle();
       broadcast({ type: 'graph:updated', ...bundle });
       res.json(bundle);
@@ -463,12 +606,13 @@ async function startServer() {
 
   app.post('/api/graph/nodes/:id/comments', (req, res) => {
     try {
+      if (getAuthStatus().hasUsers && !ensureAuthorized(req, res)) return;
       const { author, body } = (req.body ?? {}) as { author?: string; body?: string };
       if (!body?.trim()) {
         res.status(400).json({ error: 'Le commentaire est requis.' });
         return;
       }
-      store.addNodeComment(req.params.id, String(author || 'Reviewer'), body.trim());
+      store.addNodeComment(req.params.id, resolveGitActor(req, String(author || 'Reviewer')), body.trim());
       const bundle = store.getTrustBundle();
       broadcast({ type: 'graph:updated', ...bundle });
       res.json(bundle);
@@ -479,6 +623,7 @@ async function startServer() {
 
   app.post('/api/graph/nodes/:id/conflicts/:conflictId/resolve', (req, res) => {
     try {
+      if (getAuthStatus().hasUsers && !ensureAuthorized(req, res)) return;
       const { strategy, actor } = req.body as {
         strategy?: 'ours' | 'theirs' | 'both';
         actor?: string;
@@ -491,7 +636,7 @@ async function startServer() {
         req.params.id,
         req.params.conflictId,
         strategy,
-        String(actor || 'Collaborator')
+        resolveGitActor(req, String(actor || 'Collaborator'))
       );
       store.scanSemanticConflicts();
       const bundle = store.getTrustBundle();
@@ -504,8 +649,9 @@ async function startServer() {
 
   app.post('/api/graph/ops/:opId/undo', (req, res) => {
     try {
+      if (getAuthStatus().hasUsers && !ensureAuthorized(req, res)) return;
       const { actor } = (req.body ?? {}) as { actor?: string };
-      store.undoOperation(req.params.opId, String(actor || 'Collaborator'));
+      store.undoOperation(req.params.opId, resolveGitActor(req, String(actor || 'Collaborator')));
       store.scanSemanticConflicts();
       const bundle = store.getTrustBundle();
       broadcast({ type: 'graph:updated', ...bundle });
@@ -633,7 +779,11 @@ async function startServer() {
         });
         return;
       }
-      const bundle = store.toggleAgentRevoked(req.params.agentId, String(actor || 'Maintainer'));
+      if (getAuthStatus().hasUsers && !ensureAuthorized(req, res)) return;
+      const bundle = store.toggleAgentRevoked(
+        req.params.agentId,
+        resolveGitActor(req, String(actor || 'Maintainer'))
+      );
       broadcast({ type: 'graph:updated', ...bundle });
       res.json(bundle);
     } catch (err) {
@@ -659,9 +809,10 @@ async function startServer() {
       });
       return;
     }
+    if (getAuthStatus().hasUsers && !ensureAuthorized(req, res)) return;
     const bundle = store.updateTrunkRules(
       { requireSignedProof, requireHumanApproval, blockSemanticConflicts },
-      String(actor || 'Maintainer')
+      resolveGitActor(req, String(actor || 'Maintainer'))
     );
     broadcast({ type: 'graph:updated', ...bundle });
     res.json(bundle);
@@ -669,8 +820,13 @@ async function startServer() {
 
   app.post('/api/graph/stacks/:stackId/enqueue', (req, res) => {
     try {
+      if (getAuthStatus().hasUsers && !ensureAuthorized(req, res)) return;
       const { nodeIds, actor } = (req.body ?? {}) as { nodeIds?: string[]; actor?: string };
-      const result = store.enqueueMergeBatch(req.params.stackId, nodeIds, actor || 'Collaborator');
+      const result = store.enqueueMergeBatch(
+        req.params.stackId,
+        nodeIds,
+        resolveGitActor(req, actor || 'Collaborator')
+      );
       const bundle = store.getTrustBundle();
       broadcast({ type: 'graph:updated', ...bundle });
       res.status(201).json({ batch: result.batch, ...bundle });
@@ -681,6 +837,7 @@ async function startServer() {
 
   app.post('/api/graph/queue/:batchId/run', (req, res) => {
     try {
+      if (getAuthStatus().hasUsers && !ensureAuthorized(req, res)) return;
       const { simulateFailIndex, actor } = (req.body ?? {}) as {
         simulateFailIndex?: number;
         actor?: string;
@@ -688,7 +845,7 @@ async function startServer() {
       const result = store.runMergeQueueBatch(
         req.params.batchId,
         typeof simulateFailIndex === 'number' ? simulateFailIndex : undefined,
-        actor || 'Merge Queue Engine'
+        resolveGitActor(req, actor || 'Merge Queue Engine')
       );
       const bundle = store.getTrustBundle();
       broadcast({ type: 'graph:updated', ...bundle });
@@ -722,7 +879,12 @@ async function startServer() {
         });
         return;
       }
-      const result = store.landChangePrefix(req.params.stackId, nodeId, actor || 'Maintainer');
+      if (getAuthStatus().hasUsers && !ensureAuthorized(req, res)) return;
+      const result = store.landChangePrefix(
+        req.params.stackId,
+        nodeId,
+        resolveGitActor(req, actor || 'Maintainer')
+      );
       const bundle = store.getTrustBundle();
       broadcast({ type: 'graph:updated', ...bundle });
       res.json({

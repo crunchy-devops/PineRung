@@ -316,6 +316,8 @@ export interface ChangeNode {
 }
 
 export interface ServerStateSnapshot {
+  projectName?: string;
+  initializedEmpty?: boolean;
   diagrams: DiagramDoc[];
   pullRequests: PullRequest[];
   changeNodes: ChangeNode[];
@@ -329,6 +331,7 @@ export interface ServerStateSnapshot {
 export type WSMessage =
   | { type: 'presence:state'; users: CollaboratorPresence[] }
   | { type: 'presence:update'; user: CollaboratorPresence }
+  | { type: 'workspace:reset'; state: ServerStateSnapshot }
   | { type: 'doc:updated'; diagramId: string; branch: string; source: string; updatedBy: string; version: number; updatedAt: string }
   | { type: 'doc:created'; diagram: DiagramDoc }
   | { type: 'doc:deleted'; diagramId: string }
@@ -346,5 +349,23 @@ export type WSMessage =
       trunkRules?: TrunkProtectionRules;
     }
   | { type: 'cursor:moved'; clientId: string; diagramId: string; branch: string; cursorLine: number; name: string; color: string };
+
+export interface AuthUser {
+  id: string;
+  name: string;
+  email: string;
+  gitIdentity: string;
+  totpEnabled: boolean;
+  lastLoginAt: string;
+}
+
+export interface GitIdentityStatus {
+  authorName: string;
+  authorEmail: string;
+  formatted: string;
+  gitRepoDetected: boolean;
+  gitConfigSynced: boolean;
+  appliedAt: string;
+}
 
 

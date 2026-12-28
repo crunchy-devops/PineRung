@@ -3,6 +3,7 @@ import type { CollaboratorPresence, WSMessage } from '../shared/types.ts';
 
 interface UsePineRungSocketOptions {
   userName: string;
+  authToken?: string | null;
   activeDiagramId: string;
   activeBranch: string;
   onMessage: (msg: WSMessage) => void;
@@ -10,6 +11,7 @@ interface UsePineRungSocketOptions {
 
 export function usePineRungSocket({
   userName,
+  authToken,
   activeDiagramId,
   activeBranch,
   onMessage,
@@ -19,6 +21,8 @@ export function usePineRungSocket({
   const retryCountRef = useRef(0);
   const onMessageRef = useRef(onMessage);
   onMessageRef.current = onMessage;
+  const authTokenRef = useRef(authToken);
+  authTokenRef.current = authToken;
 
   const [connected, setConnected] = useState(false);
   const [collaborators, setCollaborators] = useState<CollaboratorPresence[]>([]);
@@ -50,6 +54,9 @@ export function usePineRungSocket({
         }
         retryCountRef.current = 0;
         setConnected(true);
+        if (authTokenRef.current) {
+          socket.send(JSON.stringify({ type: 'auth:bind', token: authTokenRef.current }));
+        }
         socket.send(
           JSON.stringify({
             type: 'presence:join',
@@ -109,6 +116,7 @@ export function usePineRungSocket({
 
   useEffect(() => {
     if (connected) {
+      sendRaw({ type: 'auth:bind', token: authToken || '' });
       sendRaw({
         type: 'presence:join',
         name: userName,
@@ -116,7 +124,7 @@ export function usePineRungSocket({
         branch: activeBranch,
       });
     }
-  }, [connected, userName, activeDiagramId, activeBranch, sendRaw]);
+  }, [connected, authToken, userName, activeDiagramId, activeBranch, sendRaw]);
 
   const sendDocUpdate = useCallback(
     (diagramId: string, branch: string, source: string, updatedBy: string) => {

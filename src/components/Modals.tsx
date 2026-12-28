@@ -350,3 +350,78 @@ export function OpenPRModal({
     </ModalShell>
   );
 }
+
+export function NewEmptyProjectModal({
+  onClose,
+  onReset,
+}: {
+  onClose: () => void;
+  onReset: (projectName: string) => Promise<void>;
+}) {
+  const [projectName, setProjectName] = useState('');
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  const handleSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setError(null);
+    setLoading(true);
+    try {
+      await onReset(projectName.trim() || 'Nouveau projet');
+      onClose();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Impossible de réinitialiser le projet.');
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  return (
+    <ModalShell title="Nouveau projet vide" onClose={onClose}>
+      <form onSubmit={handleSubmit} className="space-y-4">
+        <p className="text-xs text-slate-600 dark:text-slate-300 leading-relaxed">
+          Cette action vide les diagrammes, Pull Requests et nœuds du Change Graph actuels pour repartir d’un espace vierge. Les identités agents Ed25519 et la protection du tronc <code className="font-mono">main</code> restent actives.
+        </p>
+
+        <div className="space-y-1">
+          <label className="text-xs font-medium text-slate-700 dark:text-slate-300">
+            Nom du projet (optionnel)
+          </label>
+          <input
+            type="text"
+            autoFocus
+            value={projectName}
+            onChange={(e) => setProjectName(e.target.value)}
+            placeholder="ex. Plateforme Facturation"
+            className="w-full px-3 py-2 text-sm bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-md text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-pine-600/30"
+          />
+        </div>
+
+        {error && (
+          <div className="text-xs text-rose-700 dark:text-rose-300 bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-800 rounded px-3 py-2">
+            {error}
+          </div>
+        )}
+
+        <div className="flex justify-end gap-2 pt-1">
+          <button
+            type="button"
+            onClick={onClose}
+            className="px-3.5 py-2 text-xs font-medium text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 rounded-md"
+          >
+            Annuler
+          </button>
+          <button
+            type="submit"
+            disabled={loading}
+            className="flex items-center gap-1.5 px-4 py-2 text-xs font-semibold text-white bg-pine-600 hover:bg-pine-700 rounded-md disabled:opacity-50"
+          >
+            {loading && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+            <span>Créer le projet vide</span>
+          </button>
+        </div>
+      </form>
+    </ModalShell>
+  );
+}
+

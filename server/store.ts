@@ -611,32 +611,43 @@ class PineRungStore {
         const parsed = JSON.parse(raw) as ServerStateSnapshot;
         if (Array.isArray(parsed.diagrams) && Array.isArray(parsed.pullRequests)) {
           let dirty = false;
-          if (!parsed.diagrams.some((d) => d.id === 'diag-bpm-raci-order')) {
-            parsed.diagrams.unshift(buildBpmSampleDiagram(new Date().toISOString()));
-            dirty = true;
-          }
-          if (!Array.isArray(parsed.changeNodes) || parsed.changeNodes.length === 0) {
-            parsed.changeNodes = buildSeedChangeNodes();
-            dirty = true;
-          } else {
-            const uiNode = parsed.changeNodes.find((n) => n.id === 'cn-ui-03');
-            if (uiNode && !Array.isArray(uiNode.conflicts)) {
-              uiNode.conflicts = [buildSeedConflictForUi03()];
-              uiNode.verificationStatus = 'conflict';
-              if (!uiNode.checks.some((c) => c.id === 'conflicts')) {
-                uiNode.checks.splice(2, 0, {
-                  id: 'conflicts',
-                  label: 'Conflits de première classe',
-                  status: 'failed',
-                  detail: '1 conflit embarqué (reset_at). L’empilement reste non bloquant.',
-                });
-              }
+          if (!parsed.initializedEmpty) {
+            if (!parsed.diagrams.some((d) => d.id === 'diag-bpm-raci-order')) {
+              parsed.diagrams.unshift(buildBpmSampleDiagram(new Date().toISOString()));
               dirty = true;
             }
-          }
-          if (!Array.isArray(parsed.opLog) || parsed.opLog.length === 0) {
-            parsed.opLog = buildSeedOpLog(parsed.changeNodes);
-            dirty = true;
+            if (!Array.isArray(parsed.changeNodes) || parsed.changeNodes.length === 0) {
+              parsed.changeNodes = buildSeedChangeNodes();
+              dirty = true;
+            } else {
+              const uiNode = parsed.changeNodes.find((n) => n.id === 'cn-ui-03');
+              if (uiNode && !Array.isArray(uiNode.conflicts)) {
+                uiNode.conflicts = [buildSeedConflictForUi03()];
+                uiNode.verificationStatus = 'conflict';
+                if (!uiNode.checks.some((c) => c.id === 'conflicts')) {
+                  uiNode.checks.splice(2, 0, {
+                    id: 'conflicts',
+                    label: 'Conflits de première classe',
+                    status: 'failed',
+                    detail: '1 conflit embarqué (reset_at). L’empilement reste non bloquant.',
+                  });
+                }
+                dirty = true;
+              }
+            }
+            if (!Array.isArray(parsed.opLog) || parsed.opLog.length === 0) {
+              parsed.opLog = buildSeedOpLog(parsed.changeNodes);
+              dirty = true;
+            }
+          } else {
+            if (!Array.isArray(parsed.changeNodes)) {
+              parsed.changeNodes = [];
+              dirty = true;
+            }
+            if (!Array.isArray(parsed.opLog)) {
+              parsed.opLog = [];
+              dirty = true;
+            }
           }
           if (!Array.isArray(parsed.mergeQueue)) {
             parsed.mergeQueue = [];
@@ -1591,6 +1602,25 @@ class PineRungStore {
       changeNodes: this.state.changeNodes,
       opLog: this.getOpLog(),
     };
+  }
+  resetToEmptyProject(projectName: string): ServerStateSnapshot {
+    const cleanName = projectName.trim().slice(0, 80) || 'Nouveau projet';
+    const nextState: ServerStateSnapshot = {
+      projectName: cleanName,
+      initializedEmpty: true,
+      diagrams: [],
+      pullRequests: [],
+      changeNodes: [],
+      opLog: [],
+      mergeQueue: [],
+      agentIdentities: buildSeedAgentIdentities(),
+      semanticConflicts: [],
+      trunkRules: buildDefaultTrunkRules(),
+    };
+    this.state = nextState;
+    this.version++;
+    this.save();
+    return this.state;
   }
 }
 

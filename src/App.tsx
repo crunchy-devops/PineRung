@@ -1,23 +1,28 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  FolderPlus,
   GitBranch,
   GitCommitHorizontal,
   GitPullRequest,
   Loader2,
+  LogOut,
   Moon,
   PanelLeftClose,
   PanelLeftOpen,
   Plus,
   Send,
+  ShieldCheck,
   Sparkles,
   Sun,
   Trash2,
 } from 'lucide-react';
 import type {
   AgentIdentity,
+  AuthUser,
   ChangeNode,
   DiagramDoc,
   DiagramType,
+  GitIdentityStatus,
   MergeQueueBatch,
   OperationLogEntry,
   PullRequest,
@@ -39,8 +44,10 @@ import {
   CommitModal,
   NewBranchModal,
   NewDiagramModal,
+  NewEmptyProjectModal,
   OpenPRModal,
 } from './components/Modals.tsx';
+import { Auth2FAModal } from './components/Auth2FAModal.tsx';
 
 type NavTab = 'studio' | 'graph' | 'prs' | 'prompts' | 'deploy';
 
@@ -78,6 +85,7 @@ export default function App() {
     updatedBy: 'PineRung Policy',
     updatedAt: '',
   });
+  const [projectName, setProjectName] = useState<string>('');
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
 
@@ -89,6 +97,30 @@ export default function App() {
 
   const [userName, setUserName] = useState<string>(getStoredName);
   const [editingName, setEditingName] = useState(false);
+
+  // In-memory 2FA session (never stored in localStorage/sessionStorage)
+  const [authToken, setAuthToken] = useState<string | null>(null);
+  const [authUser, setAuthUser] = useState<AuthUser | null>(null);
+  const [gitIdentity, setGitIdentity] = useState<GitIdentityStatus | null>(null);
+  const [hasAuthUsers, setHasAuthUsers] = useState<boolean>(false);
+  const [showAuthModal, setShowAuthModal] = useState<boolean>(false);
+  const [authReason, setAuthReason] = useState<string | null>(null);
+
+  const effectiveUser = authUser ? authUser.gitIdentity : userName;
+
+  const authFetch = useCallback(
+    async (input: RequestInfo | URL, init?: RequestInit) => {
+      const headers = new Headers(init?.headers);
+      if (authToken) headers.set('Authorization', `Bearer ${authToken}`);
+      const res = await fetch(input, { ...init, headers });
+      if (res.status === 401) {
+        setAuthReason('Connexion 2FA requise pour effectuer cette action Git.');
+        setShowAuthModal(true);
+      }
+      return res;
+    },
+    [authToken]
+  );
 
   const [darkMode, setDarkMode] = useState<boolean>(() => {
     try {
@@ -103,6 +135,7 @@ export default function App() {
 
   // Modals
   const [showNewDiagram, setShowNewDiagram] = useState(false);
+  const [showEmptyProject, setShowEmptyProject] = useState(false);
   const [showCommitModal, setShowCommitModal] = useState(false);
   const [showBranchModal, setShowBranchModal] = useState(false);
   const [showPRModal, setShowPRModal] = useState(false);
@@ -139,6 +172,7 @@ export default function App() {
       const res = await fetch('/api/state');
       if (!res.ok) throw new Error('Could not reach PineRung server.');
       const data = (await res.json()) as ServerStateSnapshot;
+      setProjectName(data.projectName ?? '');
       setDiagrams(data.diagrams);
       setPullRequests(data.pullRequests);
       setChangeNodes(Array.isArray(data.changeNodes) ? data.changeNodes : []);
@@ -152,6 +186,10 @@ export default function App() {
         setActiveDiagramId(first.id);
         setActiveBranch(first.defaultBranch);
         setDraftSource(first.activeBranches[first.defaultBranch]?.source ?? '');
+      } else {
+        setActiveDiagramId('');
+        setActiveBranch('main');
+        setDraftSource('');
       }
     } catch (err) {
       setLoadError(err instanceof Error ? err.message : 'Failed to load workspace.');
@@ -162,6 +200,17 @@ export default function App() {
 
   useEffect(() => {
     void fetchState();
+    void fetch('/api/auth/status')
+      .then((r) => (r.ok ? r.json() : null))
+      .then((data) => {
+        if (data) {
+          setHasAuthUsers(Boolean(data.hasUsers));
+          if (data.gitIdentity) setGitIdentity(data.gitIdentity);
+        }
+      })
+      .catch(() => {
+        // Ignore transient status fetch failure
+      });
   }, [fetchState]);
 
   const activeDiagram = useMemo(
@@ -250,6 +299,21 @@ export default function App() {
           const mergedSrc = msg.diagram.activeBranches[msg.pr.targetBranch]?.source;
           if (mergedSrc) setDraftSource(mergedSrc);
         }
+      } else if (msg.type === 'workspace:reset') {
+        const next = msg.state;
+        setProjectName(next.projectName ?? '');
+        setDiagrams(next.diagrams);
+        setPullRequests(next.pullRequests);
+        setChangeNodes(next.changeNodes);
+        setOpLog(Array.isArray(next.opLog) ? next.opLog : []);
+        setMergeQueue(Array.isArray(next.mergeQueue) ? next.mergeQueue : []);
+        setAgentIdentities(Array.isArray(next.agentIdentities) ? next.agentIdentities : []);
+        setSemanticConflicts(Array.isArray(next.semanticConflicts) ? next.semanticConflicts : []);
+        if (next.trunkRules) setTrunkRules(next.trunkRules);
+        setActiveDiagramId('');
+        setActiveBranch('main');
+        setDraftSource('');
+        setNav('studio');
       } else if (msg.type === 'graph:updated') {
         setChangeNodes(msg.changeNodes);
         if (Array.isArray(msg.opLog)) setOpLog(msg.opLog);
@@ -264,7 +328,8 @@ export default function App() {
 
   const { connected, collaborators, remoteCursors, sendDocUpdate, sendCursorMove } =
     usePineRungSocket({
-      userName,
+      userName: effectiveUser,
+      authToken,
       activeDiagramId,
       activeBranch,
       onMessage: handleWSMessage,
@@ -345,10 +410,10 @@ export default function App() {
     type: DiagramType;
     source: string;
   }) => {
-    const res = await fetch('/api/diagrams', {
+    const res = await authFetch('/api/diagrams', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ ...payload, author: userName }),
+      body: JSON.stringify({ ...payload, author: effectiveUser }),
     });
     const doc = await res.json();
     if (!res.ok) throw new Error(doc.error || 'Failed to create diagram.');
@@ -360,8 +425,44 @@ export default function App() {
     notify(`Created "${doc.title}"`);
   };
 
+  const handleResetEmptyProject = async (nextName: string) => {
+    const res = await authFetch('/api/workspace/reset', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ projectName: nextName }),
+    });
+    const data = (await res.json()) as ServerStateSnapshot & { error?: string };
+    if (!res.ok) throw new Error(data.error || 'Impossible de créer le projet vide.');
+    setProjectName(data.projectName ?? nextName);
+    setDiagrams([]);
+    setPullRequests([]);
+    setChangeNodes([]);
+    setOpLog([]);
+    setMergeQueue([]);
+    setAgentIdentities(Array.isArray(data.agentIdentities) ? data.agentIdentities : []);
+    setSemanticConflicts([]);
+    if (data.trunkRules) setTrunkRules(data.trunkRules);
+    setActiveDiagramId('');
+    setActiveBranch('main');
+    setDraftSource('');
+    setNav('studio');
+    notify(`Projet vide créé : "${data.projectName ?? nextName}"`);
+  };
+
+  const handleLogout = async () => {
+    if (authToken) {
+      await fetch('/api/auth/logout', {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${authToken}` },
+      }).catch(() => {});
+    }
+    setAuthToken(null);
+    setAuthUser(null);
+    notify('Session 2FA déconnectée.');
+  };
+
   const handleDeleteDiagram = async (diagramId: string) => {
-    const res = await fetch(`/api/diagrams/${diagramId}`, { method: 'DELETE' });
+    const res = await authFetch(`/api/diagrams/${diagramId}`, { method: 'DELETE' });
     if (!res.ok) {
       notify('Could not delete diagram.');
       return;
@@ -385,10 +486,10 @@ export default function App() {
 
   const handleCreateBranch = async (name: string) => {
     if (!activeDiagram) return;
-    const res = await fetch(`/api/diagrams/${activeDiagram.id}/branches`, {
+    const res = await authFetch(`/api/diagrams/${activeDiagram.id}/branches`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ name, fromBranch: activeBranch, author: userName }),
+      body: JSON.stringify({ name, fromBranch: activeBranch, author: effectiveUser }),
     });
     const data = await res.json();
     if (!res.ok) throw new Error(data.error || 'Failed to create branch.');
@@ -406,13 +507,13 @@ export default function App() {
 
   const handleCommit = async (message: string) => {
     if (!activeDiagram) return;
-    const res = await fetch(`/api/diagrams/${activeDiagram.id}/commits`, {
+    const res = await authFetch(`/api/diagrams/${activeDiagram.id}/commits`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
         branch: activeBranch,
         message,
-        author: userName,
+        author: effectiveUser,
         source: draftSource,
       }),
     });
@@ -422,19 +523,19 @@ export default function App() {
       return;
     }
     setDiagrams((prev) => prev.map((d) => (d.id === data.diagram.id ? data.diagram : d)));
-    notify(`Committed ${data.commit.sha.slice(0, 7)} on ${activeBranch}`);
+    notify(`Committed ${data.commit.sha.slice(0, 7)} on ${activeBranch} (${effectiveUser})`);
   };
 
   const handleOpenPR = async (title: string, description: string) => {
     if (!activeDiagram) return;
-    const res = await fetch('/api/prs', {
+    const res = await authFetch('/api/prs', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
         diagramId: activeDiagram.id,
         title,
         description,
-        author: userName,
+        author: effectiveUser,
         sourceBranch: activeBranch,
         targetBranch: activeDiagram.defaultBranch,
       }),
@@ -477,10 +578,10 @@ export default function App() {
   };
 
   const handlePRStatus = async (prId: string, status: 'approved' | 'changes_requested') => {
-    const res = await fetch(`/api/prs/${prId}/status`, {
+    const res = await authFetch(`/api/prs/${prId}/status`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ status, reviewer: userName }),
+      body: JSON.stringify({ status, reviewer: effectiveUser }),
     });
     const data = await res.json();
     if (!res.ok) throw new Error(data.error || 'Failed to update PR.');
@@ -489,10 +590,10 @@ export default function App() {
   };
 
   const handlePRMerge = async (prId: string) => {
-    const res = await fetch(`/api/prs/${prId}/merge`, {
+    const res = await authFetch(`/api/prs/${prId}/merge`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ author: userName }),
+      body: JSON.stringify({ author: effectiveUser }),
     });
     const data = await res.json();
     if (!res.ok) throw new Error(data.error || 'Failed to merge PR.');
@@ -502,10 +603,10 @@ export default function App() {
   };
 
   const handlePRComment = async (prId: string, body: string, lineNumber: number | null) => {
-    const res = await fetch(`/api/prs/${prId}/comments`, {
+    const res = await authFetch(`/api/prs/${prId}/comments`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ author: userName, body, lineNumber }),
+      body: JSON.stringify({ author: effectiveUser, body, lineNumber }),
     });
     const data = await res.json();
     if (!res.ok) throw new Error(data.error || 'Failed to post comment.');
@@ -623,7 +724,8 @@ export default function App() {
           agentIdentities={agentIdentities}
           semanticConflicts={semanticConflicts}
           trunkRules={trunkRules}
-          currentUser={userName}
+          authToken={authToken}
+          currentUser={effectiveUser}
           diagramTheme={diagramTheme}
           onUpdateGraph={(nextNodes, nextOpLog, nextMergeQueue, msg, trust) => {
             setChangeNodes(nextNodes);
@@ -639,7 +741,7 @@ export default function App() {
       ) : nav === 'prs' ? (
         <PullRequestsView
           pullRequests={pullRequests}
-          currentUser={userName}
+          currentUser={effectiveUser}
           diagramTheme={diagramTheme}
           onApprove={(id) => handlePRStatus(id, 'approved')}
           onRequestChanges={(id) => handlePRStatus(id, 'changes_requested')}
@@ -753,36 +855,64 @@ export default function App() {
                 </div>
               </div>
 
-              {editingName ? (
-                <form
-                  onSubmit={(e) => {
-                    e.preventDefault();
-                    setEditingName(false);
-                    try {
-                      localStorage.setItem('pinerung_user', userName.trim() || 'Collaborator');
-                    } catch {
-                      // Ignore
-                    }
-                  }}
-                >
-                  <input
-                    autoFocus
-                    type="text"
-                    value={userName}
-                    onChange={(e) => setUserName(e.target.value)}
-                    onBlur={() => setEditingName(false)}
-                    className="w-28 px-2 py-1 text-xs bg-white dark:bg-slate-900 border border-pine-500 rounded focus:outline-none"
-                  />
-                </form>
+              {authUser ? (
+                <div className="flex items-center gap-2">
+                  <span
+                    title={`Identité Git propagée : ${authUser.gitIdentity}${gitIdentity?.gitConfigSynced ? ' (git config --local synchronisé)' : ' (env GIT_AUTHOR_* actif)'}`}
+                    className="inline-flex items-center gap-1.5 text-xs font-medium text-emerald-700 dark:text-emerald-400 whitespace-nowrap"
+                  >
+                    <ShieldCheck className="w-3.5 h-3.5 shrink-0" />
+                    <span className="max-w-[190px] truncate">{authUser.name}</span>
+                    <span className="hidden md:inline font-mono text-[10.5px] text-slate-500 dark:text-slate-400">
+                      · Git sync
+                    </span>
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => void handleLogout()}
+                    title="Déconnexion 2FA"
+                    className="p-1.5 text-slate-500 hover:text-rose-600 dark:text-slate-400 dark:hover:text-rose-400 rounded transition-colors shrink-0"
+                  >
+                    <LogOut className="w-3.5 h-3.5" />
+                  </button>
+                </div>
               ) : (
-                <button
-                  type="button"
-                  onClick={() => setEditingName(true)}
-                  title="Edit your collaborator name"
-                  className="text-xs font-medium text-slate-600 dark:text-slate-300 hover:text-pine-700 dark:hover:text-pine-400 whitespace-nowrap"
-                >
-                  {userName}
-                </button>
+                <div className="flex items-center gap-2">
+                  {editingName ? (
+                    <form
+                      onSubmit={(e) => {
+                        e.preventDefault();
+                        setEditingName(false);
+                        try {
+                          localStorage.setItem('pinerung_user', userName.trim() || 'Collaborator');
+                        } catch {
+                          // Ignore
+                        }
+                      }}
+                    >
+                      <input
+                        autoFocus
+                        type="text"
+                        value={userName}
+                        onChange={(e) => setUserName(e.target.value)}
+                        onBlur={() => setEditingName(false)}
+                        className="w-28 px-2 py-1 text-xs bg-white dark:bg-slate-900 border border-pine-500 rounded focus:outline-none"
+                      />
+                    </form>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setAuthReason(null);
+                        setShowAuthModal(true);
+                      }}
+                      className="flex items-center gap-1 px-2.5 py-1 text-xs font-medium text-pine-800 dark:text-pine-200 border border-pine-300 dark:border-pine-800 bg-pine-50/70 dark:bg-pine-900/30 rounded hover:bg-pine-100 transition-colors whitespace-nowrap shrink-0"
+                    >
+                      <ShieldCheck className="w-3.5 h-3.5 shrink-0" />
+                      <span>Connexion 2FA</span>
+                    </button>
+                  )}
+                </div>
               )}
 
               <button
@@ -877,6 +1007,17 @@ export default function App() {
                     </div>
                   </div>
                 )}
+
+                <div className="border-t border-slate-200 dark:border-slate-800 p-3 shrink-0 mt-auto">
+                  <button
+                    type="button"
+                    onClick={() => setShowEmptyProject(true)}
+                    className="w-full flex items-center justify-center gap-1.5 px-3 py-1.5 text-xs font-medium text-slate-700 dark:text-slate-200 border border-slate-200 dark:border-slate-700 rounded-md hover:border-pine-600/60 hover:text-pine-700 dark:hover:text-pine-300 transition-colors whitespace-nowrap"
+                  >
+                    <FolderPlus className="w-3.5 h-3.5 shrink-0" />
+                    <span>Nouveau projet vide</span>
+                  </button>
+                </div>
               </aside>
             )}
 
@@ -949,14 +1090,20 @@ export default function App() {
                     </div>
                   </>
                 ) : (
-                  <div className="col-span-2 flex flex-col items-center justify-center p-10 text-center">
-                    <p className="text-sm text-slate-500 mb-3">No diagrams yet.</p>
+                  <div className="col-span-2 flex flex-col items-center justify-center p-10 text-center space-y-3">
+                    <h2 className="text-base font-bold text-slate-900 dark:text-slate-100">
+                      {projectName ? `Projet « ${projectName} » prêt` : 'Espace de travail vide'}
+                    </h2>
+                    <p className="text-xs text-slate-500 dark:text-slate-400 max-w-md leading-relaxed">
+                      Créez votre premier diagramme (<strong>mindmap</strong>, <strong>activity</strong> BPM/RACI, <strong>er</strong>, <strong>sequence</strong>, <strong>component</strong>, <strong>class</strong> ou <strong>state</strong>) avec <em>Generate with AI</em> à partir de votre cahier des charges.
+                    </p>
                     <button
                       type="button"
                       onClick={() => setShowNewDiagram(true)}
-                      className="px-4 py-2 text-xs font-semibold text-white bg-pine-600 rounded-md"
+                      className="flex items-center gap-1.5 px-4 py-2 text-xs font-semibold text-white bg-pine-600 hover:bg-pine-700 rounded-md"
                     >
-                      Create your first diagram
+                      <Plus className="w-3.5 h-3.5" />
+                      <span>Créer votre premier diagramme</span>
                     </button>
                   </div>
                 )}
@@ -1007,6 +1154,32 @@ export default function App() {
         <NewDiagramModal
           onClose={() => setShowNewDiagram(false)}
           onCreate={handleCreateDiagram}
+        />
+      )}
+      {showEmptyProject && (
+        <NewEmptyProjectModal
+          onClose={() => setShowEmptyProject(false)}
+          onReset={handleResetEmptyProject}
+        />
+      )}
+      {showAuthModal && (
+        <Auth2FAModal
+          hasUsers={hasAuthUsers}
+          reasonMessage={authReason}
+          onClose={() => {
+            setShowAuthModal(false);
+            setAuthReason(null);
+          }}
+          onAuthenticated={({ token, user, gitIdentity: nextGit }) => {
+            setAuthToken(token);
+            setAuthUser(user);
+            setGitIdentity(nextGit);
+            setHasAuthUsers(true);
+            setAuthReason(null);
+            notify(
+              `2FA validée · Git propagé : ${nextGit.formatted}${nextGit.gitConfigSynced ? ' (git config --local)' : ' (env)'}`
+            );
+          }}
         />
       )}
       {showCommitModal && activeDiagram && (

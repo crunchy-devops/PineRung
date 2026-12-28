@@ -50,6 +50,7 @@ interface ChangeGraphViewProps {
   agentIdentities: AgentIdentity[];
   semanticConflicts: SemanticConflict[];
   trunkRules: TrunkProtectionRules;
+  authToken?: string | null;
   currentUser: string;
   diagramTheme: DiagramThemeKey;
   onUpdateGraph: (
@@ -128,11 +129,16 @@ export function ChangeGraphView({
   agentIdentities,
   semanticConflicts,
   trunkRules,
+  authToken,
   currentUser,
   diagramTheme,
   onUpdateGraph,
   onOpenDiagram,
 }: ChangeGraphViewProps) {
+  const jsonHeaders = (): Record<string, string> =>
+    authToken
+      ? { 'Content-Type': 'application/json', Authorization: `Bearer ${authToken}` }
+      : { 'Content-Type': 'application/json' };
   const stacks = useMemo(() => {
     const map = new Map<string, { id: string; title: string; nodes: ChangeNode[] }>();
     for (const n of changeNodes) {
@@ -288,7 +294,7 @@ export function ChangeGraphView({
     await runAction('plan', async () => {
       const res = await fetch('/api/ai/plan-stack', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: jsonHeaders(),
         body: JSON.stringify({ featureGoal: planInput.trim() }),
       });
       const data = await res.json();
@@ -330,7 +336,7 @@ export function ChangeGraphView({
     await runAction('land', async () => {
       const res = await fetch(`/api/graph/stacks/${activeStack.id}/land`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: jsonHeaders(),
         body: JSON.stringify({ nodeId, actor: currentUser }),
       });
       const data = await res.json();
@@ -348,7 +354,7 @@ export function ChangeGraphView({
     await runAction(`approve-${nodeId}`, async () => {
       const res = await fetch(`/api/graph/nodes/${nodeId}/approve`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: jsonHeaders(),
         body: JSON.stringify({ reviewer: currentUser }),
       });
       const data = await res.json();
@@ -366,7 +372,7 @@ export function ChangeGraphView({
     await runAction('comment', async () => {
       const res = await fetch(`/api/graph/nodes/${selectedNode.id}/comments`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: jsonHeaders(),
         body: JSON.stringify({ author: currentUser, body: commentInput.trim() }),
       });
       const data = await res.json();
@@ -381,7 +387,7 @@ export function ChangeGraphView({
     await runAction('enqueue', async () => {
       const res = await fetch(`/api/graph/stacks/${activeStack.id}/enqueue`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: jsonHeaders(),
         body: JSON.stringify({ actor: currentUser }),
       });
       const data = await res.json();
@@ -395,7 +401,7 @@ export function ChangeGraphView({
     await runAction(`run-${batchId}`, async () => {
       const res = await fetch(`/api/graph/queue/${batchId}/run`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: jsonHeaders(),
         body: JSON.stringify({ simulateFailIndex, actor: currentUser }),
       });
       const data = await res.json();
@@ -412,7 +418,7 @@ export function ChangeGraphView({
     await runAction(`resolve-${conflictId}`, async () => {
       const res = await fetch(`/api/graph/nodes/${nodeId}/conflicts/${conflictId}/resolve`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: jsonHeaders(),
         body: JSON.stringify({ strategy, actor: currentUser }),
       });
       const data = await res.json();
@@ -425,7 +431,7 @@ export function ChangeGraphView({
     await runAction(`undo-${opId}`, async () => {
       const res = await fetch(`/api/graph/ops/${opId}/undo`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: jsonHeaders(),
         body: JSON.stringify({ actor: currentUser }),
       });
       const data = await res.json();
@@ -439,7 +445,7 @@ export function ChangeGraphView({
     await runAction('verify-gates', async () => {
       const res = await fetch(`/api/graph/stacks/${activeStack.id}/verify-gates`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: jsonHeaders(),
         body: JSON.stringify({ actor: currentUser }),
       });
       const data = await res.json();
@@ -470,7 +476,7 @@ export function ChangeGraphView({
     await runAction(`agent-${agentId}`, async () => {
       const res = await fetch(`/api/graph/agents/${agentId}/toggle`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: jsonHeaders(),
         body: JSON.stringify({ actor: currentUser, actorKind: 'human' }),
       });
       const data = await res.json();
@@ -485,7 +491,7 @@ export function ChangeGraphView({
     await runAction('trunk-rules', async () => {
       const res = await fetch('/api/graph/trunk-rules', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: jsonHeaders(),
         body: JSON.stringify({ ...patch, actor: currentUser, actorKind: 'human' }),
       });
       const data = await res.json();
@@ -500,7 +506,7 @@ export function ChangeGraphView({
     await runAction('test-403', async () => {
       const res = await fetch(`/api/graph/nodes/${targetId}/approve`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: jsonHeaders(),
         body: JSON.stringify({ reviewer: 'Agent-Schema', reviewerKind: 'agent' }),
       });
       const data = await res.json();
@@ -535,7 +541,7 @@ export function ChangeGraphView({
     await runAction('rev', async () => {
       const res = await fetch(`/api/graph/nodes/${selectedNode.id}/revision`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: jsonHeaders(),
         body: JSON.stringify({
           headSource: revSource,
           note: revNote.trim() || `Révision r${selectedNode.revision + 1}`,
