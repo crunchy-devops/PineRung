@@ -8,39 +8,56 @@ import {
   Copy,
   GitMerge,
   History,
+  KeyRound,
   Layers,
   ListChecks,
   Loader2,
+  Lock,
   MessageSquare,
   Play,
   RefreshCw,
   RotateCcw,
+  ShieldAlert,
   ShieldCheck,
+  ShieldOff,
   Sparkles,
   User,
   XCircle,
 } from 'lucide-react';
 import type {
+  AgentIdentity,
   ChangeLayer,
   ChangeNode,
   MergeQueueBatch,
   OperationLogEntry,
+  SemanticConflict,
+  TrunkProtectionRules,
   VerificationStatus,
 } from '../shared/types.ts';
 import { computeLineDiff, diffStats } from '../shared/diff.ts';
 import { renderPlantUML, type DiagramThemeKey } from '../lib/plantuml/index.ts';
 
+interface TrustBundlePatch {
+  agentIdentities?: AgentIdentity[];
+  semanticConflicts?: SemanticConflict[];
+  trunkRules?: TrunkProtectionRules;
+}
+
 interface ChangeGraphViewProps {
   changeNodes: ChangeNode[];
   opLog: OperationLogEntry[];
   mergeQueue: MergeQueueBatch[];
+  agentIdentities: AgentIdentity[];
+  semanticConflicts: SemanticConflict[];
+  trunkRules: TrunkProtectionRules;
   currentUser: string;
   diagramTheme: DiagramThemeKey;
   onUpdateGraph: (
     nextNodes: ChangeNode[],
     nextOpLog?: OperationLogEntry[],
     nextMergeQueue?: MergeQueueBatch[],
-    toastMsg?: string
+    toastMsg?: string,
+    trust?: TrustBundlePatch
   ) => void;
   onOpenDiagram: (diagramId: string) => void;
 }
@@ -90,6 +107,9 @@ const OP_ACTION_LABEL: Record<OperationLogEntry['action'], string> = {
   rebase: 'rebase',
   enqueue: 'enqueue',
   merge_queue: 'merge-queue',
+  verify_gates: 'verify-gates',
+  agent_policy: 'policy',
+  rbac_denied: '403-denied',
   land: 'land',
   undo: 'op undo',
 };
@@ -105,6 +125,9 @@ export function ChangeGraphView({
   changeNodes,
   opLog,
   mergeQueue,
+  agentIdentities,
+  semanticConflicts,
+  trunkRules,
   currentUser,
   diagramTheme,
   onUpdateGraph,
@@ -140,13 +163,14 @@ export function ChangeGraphView({
     [activeStack, selectedNodeId]
   );
 
-  const [canvasView, setCanvasView] = useState<'dag' | 'queue' | 'oplog'>('dag');
+  const [canvasView, setCanvasView] = useState<'dag' | 'queue' | 'oplog' | 'trust'>('dag');
   const [inspectorTab, setInspectorTab] = useState<'diff' | 'interdiff' | 'review' | 'svg' | 'revisions'>('diff');
   const [planInput, setPlanInput] = useState('');
   const [commentInput, setCommentInput] = useState('');
   const [busy, setBusy] = useState<string | null>(null);
   const [auditSummary, setAuditSummary] = useState<string | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [rbacTestResult, setRbacTestResult] = useState<{ status: number; message: string } | null>(null);
   const [copiedCmd, setCopiedCmd] = useState<string | null>(null);
 
   const unresolvedConflictTotal = useMemo(
@@ -157,6 +181,39 @@ export function ChangeGraphView({
       ),
     [changeNodes]
   );
+
+  const quarantinedCount = useMemo(
+    () => changeNodes.filter((n) => n.quarantineState === 'quarantined').length,
+    [changeNodes]
+  );
+
+  const activeSemanticConflicts = useMemo(
+    () =>
+      activeStack
+        ? semanticConflicts.filter((c) => c.stackId === activeStack.id)
+        : semanticConflicts,
+    [semanticConflicts, activeStack]
+  );
+
+  const trustAlertCount = quarantinedCount + semanticConflicts.length;
+
+  const syncGraph = (
+    data: {
+      changeNodes: ChangeNode[];
+      opLog?: OperationLogEntry[];
+      mergeQueue?: MergeQueueBatch[];
+      agentIdentities?: AgentIdentity[];
+      semanticConflicts?: SemanticConflict[];
+      trunkRules?: TrunkProtectionRules;
+    },
+    toastMsg?: string
+  ) => {
+    onUpdateGraph(data.changeNodes, data.opLog, data.mergeQueue, toastMsg, {
+      agentIdentities: data.agentIdentities,
+      semanticConflicts: data.semanticConflicts,
+      trunkRules: data.trunkRules,
+    });
+  };
 
   // Inline new revision composer
   const [editingRev, setEditingRev] = useState(false);
@@ -236,7 +293,7 @@ export function ChangeGraphView({
       });
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || 'Échec de planification de la stack.');
-      onUpdateGraph(data.changeNodes, data.opLog, data.mergeQueue, `Stack générée : ${data.stackTitle}`);
+      syncGraph(data, `Stack générée : ${data.stackTitle}`);
       const firstNew = (data.changeNodes as ChangeNode[])[0];
       if (firstNew) {
         setActiveStackId(firstNew.stackId);
@@ -253,7 +310,7 @@ export function ChangeGraphView({
       const res = await fetch(`/api/graph/stacks/${activeStack.id}/reverify`, { method: 'POST' });
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || 'Échec de re-vérification.');
-      onUpdateGraph(data.changeNodes, data.opLog, data.mergeQueue, 'Stack re-vérifiée topologiquement.');
+      syncGraph(data, 'Stack re-vérifiée topologiquement.');
     });
   };
 
@@ -264,7 +321,7 @@ export function ChangeGraphView({
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || 'Échec de l’audit IA.');
       setAuditSummary(data.summary);
-      onUpdateGraph(data.changeNodes, data.opLog, data.mergeQueue, 'Audit de cohérence inter-couches terminé.');
+      syncGraph(data, 'Audit de cohérence inter-couches terminé.');
     });
   };
 
@@ -278,10 +335,8 @@ export function ChangeGraphView({
       });
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || 'Impossible d’atterrir cette stack.');
-      onUpdateGraph(
-        data.changeNodes,
-        data.opLog,
-        data.mergeQueue,
+      syncGraph(
+        data,
         data.landedCount > 0
           ? `${data.landedCount} atterri(s) · ${data.rebasedCount ?? 0} rebasé(s) · ${data.preservedApprovals ?? 0} approbation(s) préservée(s).`
           : 'Aucun nouveau nœud vérifié prêt à atterrir.'
@@ -298,10 +353,8 @@ export function ChangeGraphView({
       });
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || 'Échec de l’approbation.');
-      onUpdateGraph(
-        data.changeNodes,
-        data.opLog,
-        data.mergeQueue,
+      syncGraph(
+        data,
         'Approbation ancrée au Change ID (préservée après rebase si patch-id inchangé).'
       );
     });
@@ -319,7 +372,7 @@ export function ChangeGraphView({
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || 'Impossible d’ajouter le commentaire.');
       setCommentInput('');
-      onUpdateGraph(data.changeNodes, data.opLog, data.mergeQueue, 'Commentaire ancré au Change ID.');
+      syncGraph(data, 'Commentaire ancré au Change ID.');
     });
   };
 
@@ -334,7 +387,7 @@ export function ChangeGraphView({
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || 'Impossible d’ajouter la stack à la file.');
       setCanvasView('queue');
-      onUpdateGraph(data.changeNodes, data.opLog, data.mergeQueue, `Lot ${data.batch.id} ajouté à la Merge Queue.`);
+      syncGraph(data, `Lot ${data.batch.id} ajouté à la Merge Queue.`);
     });
   };
 
@@ -347,7 +400,7 @@ export function ChangeGraphView({
       });
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || 'Erreur lors de l’exécution de la file.');
-      onUpdateGraph(data.changeNodes, data.opLog, data.mergeQueue, data.batch.summary);
+      syncGraph(data, data.batch.summary);
     });
   };
 
@@ -364,7 +417,7 @@ export function ChangeGraphView({
       });
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || 'Impossible de résoudre le conflit.');
-      onUpdateGraph(data.changeNodes, data.opLog, data.mergeQueue, 'Conflit résolu et enregistré en révision @.');
+      syncGraph(data, 'Conflit résolu et enregistré en révision @.');
     });
   };
 
@@ -377,7 +430,89 @@ export function ChangeGraphView({
       });
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || 'Retour arrière impossible.');
-      onUpdateGraph(data.changeNodes, data.opLog, data.mergeQueue, `Retour arrière effectué avant ${opId}.`);
+      syncGraph(data, `Retour arrière effectué avant ${opId}.`);
+    });
+  };
+
+  const handleVerifyGates = async () => {
+    if (!activeStack) return;
+    await runAction('verify-gates', async () => {
+      const res = await fetch(`/api/graph/stacks/${activeStack.id}/verify-gates`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ actor: currentUser }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || 'Échec de vérification des portes.');
+      const signedCount = typeof data.signedCount === 'number' ? data.signedCount : 0;
+      const qCount = typeof data.quarantinedCount === 'number' ? data.quarantinedCount : 0;
+      syncGraph(
+        data,
+        `${signedCount} preuve(s) signée(s) · ${qCount} maillon(s) en quarantaine.`
+      );
+    });
+  };
+
+  const handleSemanticCheck = async () => {
+    if (!activeStack) return;
+    await runAction('semantic-check', async () => {
+      const res = await fetch(`/api/graph/stacks/${activeStack.id}/semantic-check`, {
+        method: 'POST',
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || 'Échec de l’analyse sémantique.');
+      const found = Array.isArray(data.semanticConflicts) ? data.semanticConflicts.length : 0;
+      syncGraph(data, `Analyse de contrats terminée : ${found} conflit(s) sémantique(s).`);
+    });
+  };
+
+  const handleToggleAgent = async (agentId: string) => {
+    await runAction(`agent-${agentId}`, async () => {
+      const res = await fetch(`/api/graph/agents/${agentId}/toggle`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ actor: currentUser, actorKind: 'human' }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || 'Impossible de modifier l’agent.');
+      syncGraph(data, 'Statut du jeton agent mis à jour.');
+    });
+  };
+
+  const handleUpdateTrunkRule = async (
+    patch: Partial<Pick<TrunkProtectionRules, 'requireSignedProof' | 'requireHumanApproval' | 'blockSemanticConflicts'>>
+  ) => {
+    await runAction('trunk-rules', async () => {
+      const res = await fetch('/api/graph/trunk-rules', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ ...patch, actor: currentUser, actorKind: 'human' }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || 'Impossible de mettre à jour les règles du tronc.');
+      syncGraph(data, 'Règles de protection du tronc main mises à jour.');
+    });
+  };
+
+  const handleTestAgentBlock = async () => {
+    const targetId = selectedNode?.id ?? 'cn-schema-01';
+    setRbacTestResult(null);
+    await runAction('test-403', async () => {
+      const res = await fetch(`/api/graph/nodes/${targetId}/approve`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ reviewer: 'Agent-Schema', reviewerKind: 'agent' }),
+      });
+      const data = await res.json();
+      setRbacTestResult({
+        status: res.status,
+        message: data.error || 'Action autorisée de manière inattendue.',
+      });
+      const refreshed = await fetch('/api/graph');
+      if (refreshed.ok) {
+        const snap = await refreshed.json();
+        syncGraph(snap);
+      }
     });
   };
 
@@ -411,10 +546,8 @@ export function ChangeGraphView({
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || 'Impossible de publier la révision.');
       setEditingRev(false);
-      onUpdateGraph(
-        data.changeNodes,
-        data.opLog,
-        data.mergeQueue,
+      syncGraph(
+        data,
         `Révision @ r${selectedNode.revision + 1} enregistrée — descendants mis à jour.`
       );
     });
@@ -566,6 +699,20 @@ export function ChangeGraphView({
               >
                 <History className="w-3.5 h-3.5" />
                 <span className="tabular-nums">Op Log ({opLog.length})</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setCanvasView('trust')}
+                className={`flex items-center gap-1.5 px-2.5 py-1 text-xs font-medium rounded transition-colors whitespace-nowrap ${
+                  canvasView === 'trust'
+                    ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100 shadow-xs'
+                    : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
+                }`}
+              >
+                <ShieldAlert className={`w-3.5 h-3.5 ${trustAlertCount > 0 ? 'text-amber-600 dark:text-amber-400' : ''}`} />
+                <span className="tabular-nums">
+                  Agents &amp; Sécurité{trustAlertCount > 0 ? ` (${trustAlertCount})` : ''}
+                </span>
               </button>
             </div>
 
@@ -756,6 +903,214 @@ export function ChangeGraphView({
                 )}
               </div>
             </div>
+          ) : canvasView === 'trust' ? (
+            <div className="space-y-6">
+              {/* Section 1: Trunk Protection Rules & Live RBAC 403 Test */}
+              <section className="border border-slate-200 dark:border-slate-800 rounded-lg bg-white dark:bg-[#141a1d] p-4 space-y-3.5">
+                <div className="flex flex-wrap items-start justify-between gap-3">
+                  <div className="space-y-0.5">
+                    <div className="flex items-center gap-2 text-sm font-semibold text-slate-900 dark:text-slate-100">
+                      <Lock className="w-4 h-4 text-pine-600 dark:text-pine-400 shrink-0" />
+                      <span>Protection du tronc <code className="font-mono">{trunkRules.trunkName}</code></span>
+                    </div>
+                    <p className="text-xs text-slate-500 dark:text-slate-400">
+                      Les agents IA sont non fiables par défaut : aucune auto-approbation, aucune écriture sur les règles ni atterrissage direct.
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    disabled={busy !== null}
+                    onClick={handleTestAgentBlock}
+                    className="flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium text-rose-800 dark:text-rose-200 border border-rose-300 dark:border-rose-800 bg-rose-50/70 dark:bg-rose-950/30 rounded-md hover:bg-rose-100 disabled:opacity-50 whitespace-nowrap shrink-0"
+                  >
+                    <ShieldOff className="w-3.5 h-3.5" />
+                    <span>Tester blocage agent (403)</span>
+                  </button>
+                </div>
+
+                <div className="divide-y divide-slate-100 dark:divide-slate-800 border-t border-slate-100 dark:border-slate-800">
+                  {(
+                    [
+                      {
+                        key: 'requireSignedProof',
+                        label: 'Preuve signée HMAC obligatoire avant revue humaine',
+                        value: trunkRules.requireSignedProof,
+                      },
+                      {
+                        key: 'requireHumanApproval',
+                        label: 'Approbation humaine obligatoire pour fusionner',
+                        value: trunkRules.requireHumanApproval,
+                      },
+                      {
+                        key: 'blockSemanticConflicts',
+                        label: 'Bloquer les conflits sémantiques inter-couches',
+                        value: trunkRules.blockSemanticConflicts,
+                      },
+                    ] as const
+                  ).map((rule) => (
+                    <label
+                      key={rule.key}
+                      className="flex items-center justify-between gap-3 py-2.5 text-xs cursor-pointer"
+                    >
+                      <span className="text-slate-800 dark:text-slate-200 font-medium">{rule.label}</span>
+                      <input
+                        type="checkbox"
+                        checked={rule.value}
+                        disabled={busy !== null}
+                        onChange={(e) => void handleUpdateTrunkRule({ [rule.key]: e.target.checked })}
+                        className="h-4 w-4 accent-pine-600 rounded border-slate-300 dark:border-slate-600 cursor-pointer"
+                      />
+                    </label>
+                  ))}
+                </div>
+
+                {rbacTestResult && (
+                  <div
+                    className={`px-3 py-2 text-xs rounded-md border font-mono ${
+                      rbacTestResult.status === 403
+                        ? 'text-emerald-900 dark:text-emerald-200 bg-emerald-50/70 dark:bg-emerald-950/30 border-emerald-200 dark:border-emerald-800'
+                        : 'text-rose-800 dark:text-rose-200 bg-rose-50 dark:bg-rose-950/30 border-rose-200 dark:border-rose-800'
+                    }`}
+                  >
+                    HTTP {rbacTestResult.status} · {rbacTestResult.message}
+                  </div>
+                )}
+              </section>
+
+              {/* Section 2: Cryptographic Agent Identities (Ed25519) */}
+              <section className="space-y-2.5">
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-2 text-sm font-semibold text-slate-900 dark:text-slate-100">
+                    <KeyRound className="w-4 h-4 text-pine-600 dark:text-pine-400 shrink-0" />
+                    <span>Identités cryptographiques des agents (Ed25519)</span>
+                  </div>
+                  <span className="text-[11px] font-mono tabular-nums text-slate-500">
+                    {agentIdentities.filter((a) => !a.revoked).length}/{agentIdentities.length} actifs
+                  </span>
+                </div>
+
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                  {agentIdentities.map((agent) => (
+                    <div
+                      key={agent.id}
+                      className={`border rounded-lg bg-white dark:bg-[#141a1d] p-3.5 space-y-2 ${
+                        agent.revoked
+                          ? 'border-rose-300 dark:border-rose-900/70 opacity-80'
+                          : 'border-slate-200 dark:border-slate-800'
+                      }`}
+                    >
+                      <div className="flex items-start justify-between gap-2">
+                        <div className="min-w-0">
+                          <div className="flex items-center gap-1.5 text-xs font-semibold text-slate-900 dark:text-slate-100">
+                            <Bot className="w-3.5 h-3.5 text-pine-600 dark:text-pine-400 shrink-0" />
+                            <span className="truncate">{agent.name}</span>
+                          </div>
+                          <div className="mt-0.5 text-[10.5px] font-mono text-slate-500 dark:text-slate-400 truncate">
+                            {agent.keyAlgorithm.toUpperCase()} · {agent.keyFingerprint}
+                          </div>
+                        </div>
+                        <button
+                          type="button"
+                          disabled={busy !== null}
+                          onClick={() => handleToggleAgent(agent.id)}
+                          className={`px-2 py-1 text-[11px] font-medium rounded border transition-colors whitespace-nowrap shrink-0 ${
+                            agent.revoked
+                              ? 'text-emerald-800 dark:text-emerald-200 border-emerald-300 dark:border-emerald-800 hover:bg-emerald-50 dark:hover:bg-emerald-950/30'
+                              : 'text-rose-800 dark:text-rose-200 border-rose-200 dark:border-rose-800 hover:bg-rose-50 dark:hover:bg-rose-950/30'
+                          }`}
+                        >
+                          {agent.revoked ? 'Réactiver' : 'Révoquer'}
+                        </button>
+                      </div>
+
+                      <div className="text-[11px] font-mono text-slate-600 dark:text-slate-400 truncate">
+                        pub : {agent.publicKeyShort}
+                      </div>
+
+                      <div className="text-[11px] text-slate-600 dark:text-slate-300 leading-snug">
+                        <span className="text-slate-500">workspace :</span>{' '}
+                        <code className="font-mono text-[10.5px]">{agent.allowedWorkspace}</code>
+                        <span className="mx-1.5 text-slate-300 dark:text-slate-700">·</span>
+                        <span className="text-slate-500">portées :</span>{' '}
+                        <span className="font-mono text-[10.5px]">{agent.scopes.join(', ')}</span>
+                      </div>
+
+                      <div className="pt-1.5 border-t border-slate-100 dark:border-slate-800/80 text-[10.5px] font-mono text-slate-500 dark:text-slate-400">
+                        auto-approbation : non · tronc : non · atterrissage : non
+                        {agent.revoked && (
+                          <span className="text-rose-700 dark:text-rose-400 font-semibold ml-1.5">· révoqué</span>
+                        )}
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              </section>
+
+              {/* Section 3: Cross-Layer Semantic Conflicts */}
+              <section className="space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="space-y-0.5">
+                    <div className="flex items-center gap-2 text-sm font-semibold text-slate-900 dark:text-slate-100">
+                      <ShieldAlert className="w-4 h-4 text-amber-600 dark:text-amber-400 shrink-0" />
+                      <span className="tabular-nums">
+                        Conflits sémantiques inter-couches ({activeSemanticConflicts.length})
+                      </span>
+                    </div>
+                    <p className="text-xs text-slate-500 dark:text-slate-400">
+                      Détecte les ruptures de contrat (champs DB, payloads API, endpoints) sans aucun conflit textuel Git.
+                    </p>
+                  </div>
+                  {activeStack && (
+                    <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+                      <button
+                        type="button"
+                        disabled={busy !== null}
+                        onClick={handleSemanticCheck}
+                        className="px-2.5 py-1.5 text-xs font-medium text-slate-700 dark:text-slate-200 border border-slate-200 dark:border-slate-700 rounded-md hover:bg-slate-50 dark:hover:bg-slate-800 disabled:opacity-50 whitespace-nowrap"
+                      >
+                        Analyser contrats
+                      </button>
+                      <button
+                        type="button"
+                        disabled={busy !== null}
+                        onClick={handleVerifyGates}
+                        className="px-2.5 py-1.5 text-xs font-semibold text-white bg-pine-600 hover:bg-pine-700 rounded-md disabled:opacity-50 whitespace-nowrap"
+                      >
+                        Exécuter portes &amp; signer
+                      </button>
+                    </div>
+                  )}
+                </div>
+
+                {activeSemanticConflicts.length === 0 ? (
+                  <div className="border border-dashed border-emerald-300 dark:border-emerald-900/70 rounded-lg p-5 text-center text-xs text-emerald-700 dark:text-emerald-400">
+                    Aucun conflit sémantique détecté sur cette stack : contrats inter-couches alignés.
+                  </div>
+                ) : (
+                  <div className="space-y-2.5">
+                    {activeSemanticConflicts.map((c) => (
+                      <div
+                        key={c.id}
+                        className="border border-amber-300 dark:border-amber-900/70 rounded-lg bg-white dark:bg-[#141a1d] p-3.5 space-y-1.5 text-xs"
+                      >
+                        <div className="flex flex-wrap items-center justify-between gap-2 font-mono text-[11px]">
+                          <span className="font-semibold text-slate-900 dark:text-slate-100">
+                            {c.sourceChangeId} → {c.targetChangeId} · <span className="text-amber-700 dark:text-amber-400">{c.symbol}</span>
+                          </span>
+                          <span className="text-slate-500">
+                            {c.contractKind} · {c.severity}
+                          </span>
+                        </div>
+                        <p className="text-slate-700 dark:text-slate-300 leading-snug">{c.summary}</p>
+                        <p className="text-[11px] text-slate-500 dark:text-slate-400 leading-snug">
+                          Correction : {c.remediation}
+                        </p>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </section>
+            </div>
           ) : !activeStack ? (
             <div className="h-48 flex items-center justify-center text-sm text-slate-500">
               Aucune stack active.
@@ -858,6 +1213,15 @@ export function ChangeGraphView({
                                     · ✓ {node.approvals!.filter((a) => a.preserved).length}
                                   </span>
                                 )}
+                                {node.quarantineState === 'quarantined' ? (
+                                  <span className="text-amber-700 dark:text-amber-400 font-semibold ml-1.5">
+                                    · Quarantaine
+                                  </span>
+                                ) : node.signedProof ? (
+                                  <span className="text-emerald-700 dark:text-emerald-400 ml-1.5">
+                                    · Preuve signée
+                                  </span>
+                                ) : null}
                                 {(node.reviewComments?.length ?? 0) > 0 && (
                                   <span className="ml-1.5">· {node.reviewComments!.length} com.</span>
                                 )}
@@ -995,6 +1359,77 @@ export function ChangeGraphView({
                     </span>
                   </div>
                 ))}
+              </div>
+
+              {/* Signed Proof & Quarantine Panel */}
+              <div
+                className={`border rounded-lg p-3.5 space-y-2.5 text-xs ${
+                  selectedNode.quarantineState === 'quarantined'
+                    ? 'border-amber-300 dark:border-amber-900/70 bg-amber-50/40 dark:bg-amber-950/20'
+                    : 'border-emerald-200 dark:border-emerald-900/60 bg-emerald-50/30 dark:bg-emerald-950/15'
+                }`}
+              >
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="font-semibold text-slate-900 dark:text-slate-100">
+                    Preuve signée &amp; Quarantaine
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <span
+                      className={`font-mono text-[10.5px] font-semibold ${
+                        selectedNode.quarantineState === 'quarantined'
+                          ? 'text-amber-700 dark:text-amber-400'
+                          : 'text-emerald-700 dark:text-emerald-400'
+                      }`}
+                    >
+                      {selectedNode.quarantineState === 'quarantined'
+                        ? 'Quarantaine'
+                        : selectedNode.quarantineState === 'human_reviewed'
+                        ? 'Revu par humain'
+                        : 'Prêt revue humaine'}
+                    </span>
+                    <button
+                      type="button"
+                      disabled={busy !== null}
+                      onClick={handleVerifyGates}
+                      className="px-2 py-0.5 text-[11px] font-medium text-pine-800 dark:text-pine-200 border border-pine-300 dark:border-pine-800 bg-white dark:bg-[#141a1d] rounded hover:bg-pine-50 disabled:opacity-50 whitespace-nowrap"
+                    >
+                      Vérifier &amp; signer
+                    </button>
+                  </div>
+                </div>
+
+                <div className="text-[11px] text-slate-600 dark:text-slate-300">
+                  {selectedNode.humanNotificationReady
+                    ? 'Notification humaine prête : portes déterministes vertes.'
+                    : 'Notification humaine suspendue tant que la quarantaine n’est pas levée.'}
+                </div>
+
+                {selectedNode.signedProof && (
+                  <div className="space-y-1.5 pt-1 border-t border-slate-200/70 dark:border-slate-800">
+                    <div className="font-mono text-[10.5px] text-slate-600 dark:text-slate-400 truncate">
+                      {selectedNode.signedProof.proofId} · sig #{selectedNode.signedProof.signature.slice(0, 14)} · r{selectedNode.signedProof.rev}
+                    </div>
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5">
+                      {selectedNode.signedProof.gates.map((g) => (
+                        <div
+                          key={g.id}
+                          className="flex items-center justify-between gap-2 px-2 py-1 rounded bg-white/80 dark:bg-[#141a1d] border border-slate-200/70 dark:border-slate-800 text-[10.5px]"
+                        >
+                          <span className="truncate text-slate-700 dark:text-slate-300">{g.label}</span>
+                          <span
+                            className={`font-mono font-semibold shrink-0 ${
+                              g.status === 'passed'
+                                ? 'text-emerald-700 dark:text-emerald-400'
+                                : 'text-rose-700 dark:text-rose-400'
+                            }`}
+                          >
+                            {g.status === 'passed' ? 'OK' : 'FAIL'}
+                          </span>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                )}
               </div>
 
               {/* First-Class Conflicts (embedded in commit @, non-blocking for stacked descendants) */}

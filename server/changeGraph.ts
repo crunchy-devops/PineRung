@@ -562,6 +562,15 @@ export function addRevisionToNode(
   }
   target.revisions = [revEntry, ...target.revisions];
   target.updatedAt = now;
+  // Zero-Trust: agent revisions enter quarantine until deterministic gates produce a signed proof
+  if (payload.authorKind === 'agent') {
+    target.quarantineState = 'quarantined';
+    target.humanNotificationReady = false;
+    target.signedProof = undefined;
+  } else {
+    target.quarantineState = 'ready_for_human';
+    target.humanNotificationReady = true;
+  }
   const res = runDeterministicChecks(target, nodes);
   target.verificationStatus = res.verificationStatus;
   target.checks = res.checks;
@@ -1052,6 +1061,8 @@ export function createLayerNode(input: {
     approvals: [],
     reviewComments: [],
     status: 'stacked',
+    quarantineState: input.authorKind === 'agent' ? 'quarantined' : 'ready_for_human',
+    humanNotificationReady: input.authorKind !== 'agent',
     verificationStatus: 'pending',
     checks: [],
     revisions: [

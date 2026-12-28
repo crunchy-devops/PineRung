@@ -29,6 +29,7 @@ services:
       PGPASSWORD: change_me_in_env
       PGDATABASE: pinerung_meta
       GEMINI_API_KEY: ${GEMINI_API_KEY}
+      SONARQUBE_WEBHOOK_SECRET: ${SONARQUBE_WEBHOOK_SECRET:-}
       GIT_REPO_ROOT: /var/lib/pinerung/repos
     volumes:
       - gitrepos:/var/lib/pinerung/repos
@@ -49,10 +50,68 @@ services:
     depends_on: [api]
     networks: [pinerung]
 
+  # Optional profile: docker compose --profile sonarqube up -d
+  sonarqube-db:
+    image: postgres:16-alpine
+    container_name: pinerung-sonarqube-db
+    profiles: ["sonarqube", "sonarqube-scan"]
+    environment:
+      POSTGRES_USER: sonar
+      POSTGRES_PASSWORD: ${SONARQUBE_DB_PASSWORD:?Set SONARQUBE_DB_PASSWORD in .env}
+      POSTGRES_DB: sonarqube
+    volumes:
+      - sonarqubedb:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U sonar -d sonarqube"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+    networks: [pinerung]
+
+  sonarqube:
+    image: sonarqube:lts-community
+    container_name: pinerung-sonarqube
+    profiles: ["sonarqube", "sonarqube-scan"]
+    environment:
+      SONAR_JDBC_URL: jdbc:postgresql://sonarqube-db:5432/sonarqube
+      SONAR_JDBC_USERNAME: sonar
+      SONAR_JDBC_PASSWORD: ${SONARQUBE_DB_PASSWORD:?Set SONARQUBE_DB_PASSWORD in .env}
+    volumes:
+      - sonarqubedata:/opt/sonarqube/data
+      - sonarqubeextensions:/opt/sonarqube/extensions
+      - sonarqubelogs:/opt/sonarqube/logs
+    depends_on:
+      sonarqube-db:
+        condition: service_healthy
+    ports:
+      - "127.0.0.1:9000:9000"
+    networks: [pinerung]
+
+  # One-shot scanner CLI (run on demand: docker compose --profile sonarqube-scan run --rm sonar-scanner)
+  sonar-scanner:
+    image: sonarsource/sonar-scanner-cli:latest
+    profiles: ["sonarqube-scan"]
+    depends_on: [sonarqube]
+    environment:
+      SONAR_HOST_URL: ${SONAR_HOST_URL:-http://sonarqube:9000}
+      SONAR_TOKEN: ${SONAR_TOKEN:-}
+    command:
+      - "-Dsonar.projectKey=pinerung"
+      - "-Dsonar.sources=/usr/src/src,/usr/src/server"
+      - "-Dsonar.analysis.changeId=${CHANGE_ID:-CHG-QUOTA-01}"
+    volumes:
+      - ..:/usr/src:ro
+    networks: [pinerung]
+
 volumes:
   pgdata:
   gitrepos:
+  sonarqubedb:
+  sonarqubedata:
+  sonarqubeextensions:
+  sonarqubelogs:
 
 networks:
   pinerung:
     driver: bridge
+

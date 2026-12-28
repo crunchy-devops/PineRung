@@ -189,6 +189,61 @@ export interface MergeQueueBatch {
   updatedAt: string;
 }
 
+export interface AgentIdentity {
+  id: string;
+  name: string;
+  keyAlgorithm: 'ed25519';
+  keyFingerprint: string;
+  publicKeyShort: string;
+  scopes: string[];
+  allowedWorkspace: string;
+  canApproveSelf: boolean;
+  canEditTrunkRules: boolean;
+  canLand: boolean;
+  revoked: boolean;
+  createdAt: string;
+}
+
+export interface ProofGateResult {
+  id: 'plantuml_syntax' | 'prompt_specs' | 'static_analysis' | 'contract_tests';
+  label: string;
+  status: 'passed' | 'failed';
+  detail: string;
+}
+
+export interface SignedVerificationProof {
+  proofId: string;
+  changeId: string;
+  rev: number;
+  contentHash: string;
+  patchId: string;
+  gates: ProofGateResult[];
+  signature: string;
+  verifierId: string;
+  signedAt: string;
+}
+
+export interface SemanticConflict {
+  id: string;
+  stackId: string;
+  contractKind: 'schema_field' | 'api_payload' | 'endpoint';
+  severity: 'error' | 'warning';
+  sourceChangeId: string;
+  targetChangeId: string;
+  symbol: string;
+  summary: string;
+  remediation: string;
+}
+
+export interface TrunkProtectionRules {
+  trunkName: string;
+  requireSignedProof: boolean;
+  requireHumanApproval: boolean;
+  blockSemanticConflicts: boolean;
+  updatedBy: string;
+  updatedAt: string;
+}
+
 export interface OperationLogEntry {
   opId: string;
   action:
@@ -202,6 +257,9 @@ export interface OperationLogEntry {
     | 'rebase'
     | 'enqueue'
     | 'merge_queue'
+    | 'verify_gates'
+    | 'agent_policy'
+    | 'rbac_denied'
     | 'land'
     | 'undo';
   description: string;
@@ -234,6 +292,17 @@ export interface ChangeNode {
   lastReviewedSource?: string;
   approvals?: ChangeApproval[];
   reviewComments?: ChangeReviewComment[];
+  quarantineState?: 'quarantined' | 'ready_for_human' | 'human_reviewed';
+  humanNotificationReady?: boolean;
+  signedProof?: SignedVerificationProof;
+  externalStaticGate?: {
+    provider: 'sonarqube';
+    status: 'OK' | 'ERROR' | 'WARN';
+    projectKey: string;
+    taskId?: string;
+    dashboardUrl?: string;
+    receivedAt: string;
+  };
   status: ChangeNodeStatus;
   verificationStatus: VerificationStatus;
   checks: VerificationCheck[];
@@ -252,6 +321,9 @@ export interface ServerStateSnapshot {
   changeNodes: ChangeNode[];
   opLog?: OperationLogEntry[];
   mergeQueue?: MergeQueueBatch[];
+  agentIdentities?: AgentIdentity[];
+  semanticConflicts?: SemanticConflict[];
+  trunkRules?: TrunkProtectionRules;
 }
 
 export type WSMessage =
@@ -264,6 +336,15 @@ export type WSMessage =
   | { type: 'commit:created'; diagramId: string; branch: string; commit: GitCommit; source: string }
   | { type: 'pr:updated'; pr: PullRequest }
   | { type: 'pr:merged'; pr: PullRequest; diagram: DiagramDoc }
-  | { type: 'graph:updated'; changeNodes: ChangeNode[]; opLog?: OperationLogEntry[]; mergeQueue?: MergeQueueBatch[] }
+  | {
+      type: 'graph:updated';
+      changeNodes: ChangeNode[];
+      opLog?: OperationLogEntry[];
+      mergeQueue?: MergeQueueBatch[];
+      agentIdentities?: AgentIdentity[];
+      semanticConflicts?: SemanticConflict[];
+      trunkRules?: TrunkProtectionRules;
+    }
   | { type: 'cursor:moved'; clientId: string; diagramId: string; branch: string; cursorLine: number; name: string; color: string };
+
 

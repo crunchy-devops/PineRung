@@ -1,4 +1,5 @@
 import 'dotenv/config';
+import crypto from 'crypto';
 import express from 'express';
 import http from 'http';
 import path from 'path';
@@ -20,7 +21,14 @@ const isProd = process.env.NODE_ENV === 'production';
 
 async function startServer() {
   const app = express();
-  app.use(express.json({ limit: '2mb' }));
+  app.use(
+    express.json({
+      limit: '2mb',
+      verify: (req, _res, buf) => {
+        (req as express.Request & { rawBody?: Buffer }).rawBody = buf;
+      },
+    })
+  );
 
   const server = http.createServer(app);
   const wss = new WebSocketServer({ server, path: '/ws' });
@@ -393,13 +401,9 @@ async function startServer() {
     }
   });
 
-  // --- Greenfield Verified Change Graph, jj Op Log & Atomic Merge Queue Routes ---
+  // --- Greenfield Verified Change Graph, jj Op Log, Merge Queue & Zero-Trust Agent Routes ---
   app.get('/api/graph', (_req, res) => {
-    res.json({
-      changeNodes: store.getChangeNodes(),
-      opLog: store.getOpLog(),
-      mergeQueue: store.getMergeQueue(),
-    });
+    res.json(store.getTrustBundle());
   });
 
   app.post('/api/graph/nodes/:id/revision', (req, res) => {
@@ -410,19 +414,22 @@ async function startServer() {
         author?: string;
         authorKind?: 'human' | 'agent';
       };
-      const result = store.addChangeRevision(req.params.id, {
+      const actorName = String(author || 'Agent');
+      const agent = store.checkAgentForbidden(actorName, authorKind);
+      if (agent?.revoked) {
+        res.status(403).json({ error: `Jeton révoqué pour ${agent.name} — écriture bloquée.` });
+        return;
+      }
+      store.addChangeRevision(req.params.id, {
         headSource: String(headSource ?? ''),
         note: String(note || 'Mise à jour du contrat'),
-        author: String(author || 'Agent'),
-        authorKind: authorKind === 'agent' ? 'agent' : 'human',
+        author: actorName,
+        authorKind: authorKind === 'agent' || Boolean(agent) ? 'agent' : 'human',
       });
-      broadcast({
-        type: 'graph:updated',
-        changeNodes: result.changeNodes,
-        opLog: result.opLog,
-        mergeQueue: store.getMergeQueue(),
-      });
-      res.json({ ...result, mergeQueue: store.getMergeQueue() });
+      store.scanSemanticConflicts();
+      const bundle = store.getTrustBundle();
+      broadcast({ type: 'graph:updated', ...bundle });
+      res.json(bundle);
     } catch (err) {
       res.status(400).json({ error: err instanceof Error ? err.message : 'Revision failed.' });
     }
@@ -430,15 +437,25 @@ async function startServer() {
 
   app.post('/api/graph/nodes/:id/approve', (req, res) => {
     try {
-      const { reviewer } = (req.body ?? {}) as { reviewer?: string };
-      const result = store.approveNode(req.params.id, String(reviewer || 'Reviewer'));
-      broadcast({
-        type: 'graph:updated',
-        changeNodes: result.changeNodes,
-        opLog: result.opLog,
-        mergeQueue: result.mergeQueue,
-      });
-      res.json(result);
+      const { reviewer, reviewerKind } = (req.body ?? {}) as {
+        reviewer?: string;
+        reviewerKind?: 'human' | 'agent';
+      };
+      const actorName = String(reviewer || 'Reviewer');
+      const forbiddenAgent = store.checkAgentForbidden(actorName, reviewerKind);
+      if (forbiddenAgent) {
+        const bundle = store.recordRbacDenial(forbiddenAgent.name, `approve ${req.params.id}`);
+        broadcast({ type: 'graph:updated', ...bundle });
+        res.status(403).json({
+          error: `Politique Zero-Trust : l’agent ${forbiddenAgent.name} ne peut pas approuver de révision (auto-approbation interdite).`,
+          ...bundle,
+        });
+        return;
+      }
+      store.approveNode(req.params.id, actorName);
+      const bundle = store.getTrustBundle();
+      broadcast({ type: 'graph:updated', ...bundle });
+      res.json(bundle);
     } catch (err) {
       res.status(400).json({ error: err instanceof Error ? err.message : 'Approval failed.' });
     }
@@ -451,14 +468,10 @@ async function startServer() {
         res.status(400).json({ error: 'Le commentaire est requis.' });
         return;
       }
-      const result = store.addNodeComment(req.params.id, String(author || 'Reviewer'), body.trim());
-      broadcast({
-        type: 'graph:updated',
-        changeNodes: result.changeNodes,
-        opLog: result.opLog,
-        mergeQueue: result.mergeQueue,
-      });
-      res.json(result);
+      store.addNodeComment(req.params.id, String(author || 'Reviewer'), body.trim());
+      const bundle = store.getTrustBundle();
+      broadcast({ type: 'graph:updated', ...bundle });
+      res.json(bundle);
     } catch (err) {
       res.status(400).json({ error: err instanceof Error ? err.message : 'Comment failed.' });
     }
@@ -474,19 +487,16 @@ async function startServer() {
         res.status(400).json({ error: 'Stratégie de résolution invalide (ours | theirs | both).' });
         return;
       }
-      const result = store.resolveNodeConflict(
+      store.resolveNodeConflict(
         req.params.id,
         req.params.conflictId,
         strategy,
         String(actor || 'Collaborator')
       );
-      broadcast({
-        type: 'graph:updated',
-        changeNodes: result.changeNodes,
-        opLog: result.opLog,
-        mergeQueue: store.getMergeQueue(),
-      });
-      res.json({ ...result, mergeQueue: store.getMergeQueue() });
+      store.scanSemanticConflicts();
+      const bundle = store.getTrustBundle();
+      broadcast({ type: 'graph:updated', ...bundle });
+      res.json(bundle);
     } catch (err) {
       res.status(400).json({ error: err instanceof Error ? err.message : 'Conflict resolution failed.' });
     }
@@ -495,41 +505,175 @@ async function startServer() {
   app.post('/api/graph/ops/:opId/undo', (req, res) => {
     try {
       const { actor } = (req.body ?? {}) as { actor?: string };
-      const result = store.undoOperation(req.params.opId, String(actor || 'Collaborator'));
-      broadcast({
-        type: 'graph:updated',
-        changeNodes: result.changeNodes,
-        opLog: result.opLog,
-        mergeQueue: store.getMergeQueue(),
-      });
-      res.json({ ...result, mergeQueue: store.getMergeQueue() });
+      store.undoOperation(req.params.opId, String(actor || 'Collaborator'));
+      store.scanSemanticConflicts();
+      const bundle = store.getTrustBundle();
+      broadcast({ type: 'graph:updated', ...bundle });
+      res.json(bundle);
     } catch (err) {
       res.status(400).json({ error: err instanceof Error ? err.message : 'Undo failed.' });
     }
   });
 
   app.post('/api/graph/stacks/:stackId/reverify', (req, res) => {
-    const result = store.reverifyChangeStack(req.params.stackId);
-    broadcast({
-      type: 'graph:updated',
-      changeNodes: result.changeNodes,
-      opLog: result.opLog,
-      mergeQueue: store.getMergeQueue(),
+    store.reverifyChangeStack(req.params.stackId);
+    store.scanSemanticConflicts(req.params.stackId);
+    const bundle = store.getTrustBundle();
+    broadcast({ type: 'graph:updated', ...bundle });
+    res.json(bundle);
+  });
+
+  app.post('/api/graph/stacks/:stackId/verify-gates', (req, res) => {
+    const { actor } = (req.body ?? {}) as { actor?: string };
+    const result = store.runStackGatesAndSign(req.params.stackId, actor || 'PineRung Gatekeeper');
+    broadcast({ type: 'graph:updated', ...store.getTrustBundle() });
+    res.json(result);
+  });
+
+  app.post('/api/graph/stacks/:stackId/semantic-check', (req, res) => {
+    const result = store.scanSemanticConflicts(req.params.stackId);
+    broadcast({ type: 'graph:updated', ...store.getTrustBundle() });
+    res.json(result);
+  });
+
+  app.post('/api/webhooks/sonarqube', (req, res) => {
+    const webhookSecret = process.env.SONARQUBE_WEBHOOK_SECRET?.trim();
+    if (!webhookSecret) {
+      res.status(503).json({
+        error: 'Webhook SonarQube non configuré : définissez SONARQUBE_WEBHOOK_SECRET côté serveur.',
+      });
+      return;
+    }
+
+    const sigHeader = req.header('x-sonar-webhook-hmac-sha256') ?? '';
+    const rawBody = (req as express.Request & { rawBody?: Buffer }).rawBody;
+    if (!sigHeader || !rawBody || !/^[a-f0-9]{64}$/i.test(sigHeader.trim())) {
+      res.status(401).json({ error: 'Signature X-Sonar-Webhook-HMAC-SHA256 manquante ou invalide.' });
+      return;
+    }
+
+    const expectedHex = crypto
+      .createHmac('sha256', webhookSecret)
+      .update(rawBody)
+      .digest('hex');
+    const providedBuf = Buffer.from(sigHeader.trim().toLowerCase(), 'hex');
+    const expectedBuf = Buffer.from(expectedHex, 'hex');
+    if (providedBuf.length !== expectedBuf.length || !crypto.timingSafeEqual(providedBuf, expectedBuf)) {
+      res.status(401).json({ error: 'Signature HMAC SonarQube invalide.' });
+      return;
+    }
+
+    const body = (req.body ?? {}) as {
+      taskId?: unknown;
+      project?: { key?: unknown; url?: unknown };
+      branch?: { name?: unknown };
+      qualityGate?: { status?: unknown };
+      properties?: Record<string, unknown>;
+    };
+
+    const projectKey = typeof body.project?.key === 'string' ? body.project.key.trim().slice(0, 128) : '';
+    const rawStatus = typeof body.qualityGate?.status === 'string' ? body.qualityGate.status.trim().toUpperCase() : '';
+    if (!projectKey || (rawStatus !== 'OK' && rawStatus !== 'ERROR' && rawStatus !== 'WARN')) {
+      res.status(400).json({ error: 'Payload SonarQube invalide (project.key et qualityGate.status requis).' });
+      return;
+    }
+
+    const propChangeId =
+      typeof body.properties?.['sonar.analysis.changeId'] === 'string'
+        ? body.properties['sonar.analysis.changeId'].trim()
+        : '';
+    const branchChangeId = typeof body.branch?.name === 'string' ? body.branch.name.trim() : '';
+    const changeId = (propChangeId || branchChangeId || '').slice(0, 48);
+    if (!changeId || !/^[a-zA-Z0-9._-]+$/.test(changeId)) {
+      res.status(400).json({
+        error: 'Identifiant Change ID manquant (transmettez -Dsonar.analysis.changeId=CHG-...).',
+      });
+      return;
+    }
+
+    let safeDashboardUrl: string | undefined;
+    if (typeof body.project?.url === 'string' && body.project.url.trim()) {
+      try {
+        const parsed = new URL(body.project.url.trim());
+        if (parsed.protocol === 'http:' || parsed.protocol === 'https:') {
+          safeDashboardUrl = parsed.toString();
+        }
+      } catch {
+        // Ignore malformed optional URL
+      }
+    }
+
+    const taskId = typeof body.taskId === 'string' ? body.taskId.trim().slice(0, 64) : undefined;
+    const outcome = store.applySonarQubeWebhookResult({
+      changeId,
+      projectKey,
+      taskId,
+      status: rawStatus,
+      dashboardUrl: safeDashboardUrl,
     });
-    res.json({ ...result, mergeQueue: store.getMergeQueue() });
+    if (!outcome) {
+      res.status(404).json({ error: `Change ID introuvable : ${changeId}` });
+      return;
+    }
+
+    broadcast({ type: 'graph:updated', ...store.getTrustBundle() });
+    res.json(outcome);
+  });
+
+  app.post('/api/graph/agents/:agentId/toggle', (req, res) => {
+    try {
+      const { actor, actorKind } = (req.body ?? {}) as { actor?: string; actorKind?: string };
+      const forbidden = store.checkAgentForbidden(String(actor || ''), actorKind);
+      if (forbidden) {
+        const bundle = store.recordRbacDenial(forbidden.name, 'modify agent token status');
+        broadcast({ type: 'graph:updated', ...bundle });
+        res.status(403).json({
+          error: 'Politique Zero-Trust : un agent ne peut pas modifier les identités ou jetons.',
+          ...bundle,
+        });
+        return;
+      }
+      const bundle = store.toggleAgentRevoked(req.params.agentId, String(actor || 'Maintainer'));
+      broadcast({ type: 'graph:updated', ...bundle });
+      res.json(bundle);
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Agent update failed.' });
+    }
+  });
+
+  app.post('/api/graph/trunk-rules', (req, res) => {
+    const { actor, actorKind, requireSignedProof, requireHumanApproval, blockSemanticConflicts } = (req.body ?? {}) as {
+      actor?: string;
+      actorKind?: string;
+      requireSignedProof?: boolean;
+      requireHumanApproval?: boolean;
+      blockSemanticConflicts?: boolean;
+    };
+    const forbidden = store.checkAgentForbidden(String(actor || ''), actorKind);
+    if (forbidden) {
+      const bundle = store.recordRbacDenial(forbidden.name, 'edit trunk protection rules');
+      broadcast({ type: 'graph:updated', ...bundle });
+      res.status(403).json({
+        error: `Politique Zero-Trust : l’agent ${forbidden.name} ne peut pas modifier la protection du tronc main.`,
+        ...bundle,
+      });
+      return;
+    }
+    const bundle = store.updateTrunkRules(
+      { requireSignedProof, requireHumanApproval, blockSemanticConflicts },
+      String(actor || 'Maintainer')
+    );
+    broadcast({ type: 'graph:updated', ...bundle });
+    res.json(bundle);
   });
 
   app.post('/api/graph/stacks/:stackId/enqueue', (req, res) => {
     try {
       const { nodeIds, actor } = (req.body ?? {}) as { nodeIds?: string[]; actor?: string };
       const result = store.enqueueMergeBatch(req.params.stackId, nodeIds, actor || 'Collaborator');
-      broadcast({
-        type: 'graph:updated',
-        changeNodes: result.changeNodes,
-        opLog: result.opLog,
-        mergeQueue: result.mergeQueue,
-      });
-      res.status(201).json(result);
+      const bundle = store.getTrustBundle();
+      broadcast({ type: 'graph:updated', ...bundle });
+      res.status(201).json({ batch: result.batch, ...bundle });
     } catch (err) {
       res.status(400).json({ error: err instanceof Error ? err.message : 'Enqueue failed.' });
     }
@@ -546,13 +690,16 @@ async function startServer() {
         typeof simulateFailIndex === 'number' ? simulateFailIndex : undefined,
         actor || 'Merge Queue Engine'
       );
-      broadcast({
-        type: 'graph:updated',
-        changeNodes: result.changeNodes,
-        opLog: result.opLog,
-        mergeQueue: result.mergeQueue,
+      const bundle = store.getTrustBundle();
+      broadcast({ type: 'graph:updated', ...bundle });
+      res.json({
+        batch: result.batch,
+        mergedCount: result.mergedCount,
+        ejectedCount: result.ejectedCount,
+        rebasedCount: result.rebasedCount,
+        preservedApprovals: result.preservedApprovals,
+        ...bundle,
       });
-      res.json(result);
     } catch (err) {
       res.status(400).json({ error: err instanceof Error ? err.message : 'Merge queue execution failed.' });
     }
@@ -560,15 +707,30 @@ async function startServer() {
 
   app.post('/api/graph/stacks/:stackId/land', (req, res) => {
     try {
-      const { nodeId, actor } = (req.body ?? {}) as { nodeId?: string; actor?: string };
+      const { nodeId, actor, actorKind } = (req.body ?? {}) as {
+        nodeId?: string;
+        actor?: string;
+        actorKind?: string;
+      };
+      const forbidden = store.checkAgentForbidden(String(actor || ''), actorKind);
+      if (forbidden) {
+        const bundle = store.recordRbacDenial(forbidden.name, `land stack ${req.params.stackId}`);
+        broadcast({ type: 'graph:updated', ...bundle });
+        res.status(403).json({
+          error: `Politique Zero-Trust : l’agent ${forbidden.name} ne peut pas fusionner directement sur main.`,
+          ...bundle,
+        });
+        return;
+      }
       const result = store.landChangePrefix(req.params.stackId, nodeId, actor || 'Maintainer');
-      broadcast({
-        type: 'graph:updated',
-        changeNodes: result.changeNodes,
-        opLog: result.opLog,
-        mergeQueue: result.mergeQueue,
+      const bundle = store.getTrustBundle();
+      broadcast({ type: 'graph:updated', ...bundle });
+      res.json({
+        landedCount: result.landedCount,
+        rebasedCount: result.rebasedCount,
+        preservedApprovals: result.preservedApprovals,
+        ...bundle,
       });
-      res.json(result);
     } catch (err) {
       res.status(400).json({ error: err instanceof Error ? err.message : 'Landing failed.' });
     }
@@ -582,17 +744,14 @@ async function startServer() {
         return;
       }
       const plan = await planMultiAgentStack({ featureGoal: featureGoal.trim() });
-      const result = store.addChangeStack(
+      store.addChangeStack(
         plan.stackTitle,
         plan.nodes.map((n) => ({ ...n, authorKind: 'agent' as const }))
       );
-      broadcast({
-        type: 'graph:updated',
-        changeNodes: result.changeNodes,
-        opLog: result.opLog,
-        mergeQueue: store.getMergeQueue(),
-      });
-      res.status(201).json({ stackTitle: plan.stackTitle, ...result, mergeQueue: store.getMergeQueue() });
+      store.scanSemanticConflicts();
+      const bundle = store.getTrustBundle();
+      broadcast({ type: 'graph:updated', ...bundle });
+      res.status(201).json({ stackTitle: plan.stackTitle, ...bundle });
     } catch (err) {
       console.error('AI plan-stack error:', err);
       res.status(500).json({ error: err instanceof Error ? err.message : 'Stack planning failed.' });
@@ -616,14 +775,10 @@ async function startServer() {
           headSource: n.headSource,
         })),
       });
-      const result = store.applyAIGraphVerification(audit.verdicts);
-      broadcast({
-        type: 'graph:updated',
-        changeNodes: result.changeNodes,
-        opLog: result.opLog,
-        mergeQueue: store.getMergeQueue(),
-      });
-      res.json({ summary: audit.summary, ...result, mergeQueue: store.getMergeQueue() });
+      store.applyAIGraphVerification(audit.verdicts);
+      const bundle = store.getTrustBundle();
+      broadcast({ type: 'graph:updated', ...bundle });
+      res.json({ summary: audit.summary, ...bundle });
     } catch (err) {
       console.error('AI verify-graph error:', err);
       res.status(500).json({ error: err instanceof Error ? err.message : 'Graph verification failed.' });

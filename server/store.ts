@@ -2,6 +2,7 @@ import crypto from 'crypto';
 import fs from 'fs';
 import path from 'path';
 import type {
+  AgentIdentity,
   ChangeLayer,
   ChangeNode,
   DiagramDoc,
@@ -12,8 +13,17 @@ import type {
   PRComment,
   PRStatus,
   PullRequest,
+  SemanticConflict,
   ServerStateSnapshot,
+  TrunkProtectionRules,
 } from '../src/shared/types.ts';
+import {
+  buildDefaultTrunkRules,
+  buildSeedAgentIdentities,
+  detectStackSemanticConflicts,
+  evaluateAndSignNodeGates,
+  isAgentActor,
+} from './agentTrust.ts';
 import {
   addReviewCommentOnNode,
   addRevisionToNode,
@@ -498,7 +508,28 @@ Diagram "1" o-- "many" PullRequest : governs
   ];
 
   const changeNodes = buildSeedChangeNodes();
-  return { diagrams, pullRequests, changeNodes, opLog: buildSeedOpLog(changeNodes), mergeQueue: [] };
+  const semanticConflicts = detectStackSemanticConflicts(changeNodes);
+  for (const node of changeNodes) {
+    const evalRes = evaluateAndSignNodeGates(node, semanticConflicts);
+    if (evalRes.passed && evalRes.signedProof) {
+      node.signedProof = evalRes.signedProof;
+      node.quarantineState = (node.approvals?.length ?? 0) > 0 ? 'human_reviewed' : 'ready_for_human';
+      node.humanNotificationReady = true;
+    } else {
+      node.quarantineState = 'quarantined';
+      node.humanNotificationReady = false;
+    }
+  }
+  return {
+    diagrams,
+    pullRequests,
+    changeNodes,
+    opLog: buildSeedOpLog(changeNodes),
+    mergeQueue: [],
+    agentIdentities: buildSeedAgentIdentities(),
+    semanticConflicts,
+    trunkRules: buildDefaultTrunkRules(),
+  };
 }
 
 function buildBpmSampleDiagram(timestamp: string): DiagramDoc {
@@ -630,6 +661,33 @@ class PineRungStore {
             if (seedMatch?.lastReviewedSource && !node.lastReviewedSource) {
               node.lastReviewedRev = seedMatch.lastReviewedRev;
               node.lastReviewedSource = seedMatch.lastReviewedSource;
+              dirty = true;
+            }
+          }
+          if (!Array.isArray(parsed.agentIdentities) || parsed.agentIdentities.length === 0) {
+            parsed.agentIdentities = buildSeedAgentIdentities();
+            dirty = true;
+          }
+          if (!parsed.trunkRules) {
+            parsed.trunkRules = buildDefaultTrunkRules();
+            dirty = true;
+          }
+          if (!Array.isArray(parsed.semanticConflicts)) {
+            parsed.semanticConflicts = detectStackSemanticConflicts(parsed.changeNodes);
+            dirty = true;
+          }
+          // Backfill quarantine state & signed proof on existing nodes
+          for (const node of parsed.changeNodes) {
+            if (!node.quarantineState) {
+              const evalRes = evaluateAndSignNodeGates(node, parsed.semanticConflicts);
+              if (evalRes.passed && evalRes.signedProof) {
+                node.signedProof = evalRes.signedProof;
+                node.quarantineState = (node.approvals?.length ?? 0) > 0 ? 'human_reviewed' : 'ready_for_human';
+                node.humanNotificationReady = true;
+              } else {
+                node.quarantineState = 'quarantined';
+                node.humanNotificationReady = false;
+              }
               dirty = true;
             }
           }
@@ -1085,6 +1143,198 @@ class PineRungStore {
       this.state.mergeQueue = [];
     }
     return this.state.mergeQueue;
+  }
+
+  getAgentIdentities(): AgentIdentity[] {
+    if (!Array.isArray(this.state.agentIdentities) || this.state.agentIdentities.length === 0) {
+      this.state.agentIdentities = buildSeedAgentIdentities();
+    }
+    return this.state.agentIdentities;
+  }
+
+  getTrunkRules(): TrunkProtectionRules {
+    if (!this.state.trunkRules) {
+      this.state.trunkRules = buildDefaultTrunkRules();
+    }
+    return this.state.trunkRules;
+  }
+
+  getSemanticConflicts(): SemanticConflict[] {
+    if (!Array.isArray(this.state.semanticConflicts)) {
+      this.state.semanticConflicts = detectStackSemanticConflicts(this.state.changeNodes);
+    }
+    return this.state.semanticConflicts;
+  }
+
+  getTrustBundle() {
+    return {
+      changeNodes: this.state.changeNodes,
+      opLog: this.getOpLog(),
+      mergeQueue: this.getMergeQueue(),
+      agentIdentities: this.getAgentIdentities(),
+      semanticConflicts: this.getSemanticConflicts(),
+      trunkRules: this.getTrunkRules(),
+    };
+  }
+
+  checkAgentForbidden(actor: string, actorKind?: string): AgentIdentity | null {
+    return isAgentActor(actor, actorKind, this.getAgentIdentities());
+  }
+
+  recordRbacDenial(actor: string, actionLabel: string) {
+    this.recordOp(
+      'rbac_denied',
+      `Refus Zero-Trust (403) : l’agent "${actor}" a tenté "${actionLabel}".`,
+      actor,
+      'agent',
+      cloneNodes(this.state.changeNodes)
+    );
+    this.version++;
+    this.save();
+    return this.getTrustBundle();
+  }
+
+  toggleAgentRevoked(agentId: string, humanActor: string) {
+    const ag = this.getAgentIdentities().find((a) => a.id === agentId);
+    if (!ag) throw new Error('Identité agent introuvable.');
+    ag.revoked = !ag.revoked;
+    this.recordOp(
+      'agent_policy',
+      `${ag.name} ${ag.revoked ? 'révoqué' : 'réactivé'} (jeton ${ag.keyAlgorithm}).`,
+      humanActor,
+      'human',
+      cloneNodes(this.state.changeNodes)
+    );
+    this.version++;
+    this.save();
+    return this.getTrustBundle();
+  }
+
+  updateTrunkRules(
+    patch: Partial<Pick<TrunkProtectionRules, 'requireSignedProof' | 'requireHumanApproval' | 'blockSemanticConflicts'>>,
+    humanActor: string
+  ) {
+    const rules = this.getTrunkRules();
+    if (typeof patch.requireSignedProof === 'boolean') rules.requireSignedProof = patch.requireSignedProof;
+    if (typeof patch.requireHumanApproval === 'boolean') rules.requireHumanApproval = patch.requireHumanApproval;
+    if (typeof patch.blockSemanticConflicts === 'boolean') rules.blockSemanticConflicts = patch.blockSemanticConflicts;
+    rules.updatedBy = humanActor;
+    rules.updatedAt = new Date().toISOString();
+    this.recordOp(
+      'agent_policy',
+      `Règles du tronc main mises à jour (preuve signée: ${rules.requireSignedProof ? 'oui' : 'non'}, humain: ${rules.requireHumanApproval ? 'oui' : 'non'}, sémantique: ${rules.blockSemanticConflicts ? 'oui' : 'non'}).`,
+      humanActor,
+      'human',
+      cloneNodes(this.state.changeNodes)
+    );
+    this.version++;
+    this.save();
+    return this.getTrustBundle();
+  }
+
+  scanSemanticConflicts(stackId?: string) {
+    this.state.semanticConflicts = detectStackSemanticConflicts(this.state.changeNodes);
+    this.version++;
+    this.save();
+    const relevant = stackId
+      ? this.state.semanticConflicts.filter((c) => c.stackId === stackId)
+      : this.state.semanticConflicts;
+    return { count: relevant.length, ...this.getTrustBundle() };
+  }
+
+  runStackGatesAndSign(stackId: string, actor = 'PineRung Gatekeeper') {
+    const snapshotBefore = cloneNodes(this.state.changeNodes);
+    const semConflicts = detectStackSemanticConflicts(this.state.changeNodes);
+    this.state.semanticConflicts = semConflicts;
+
+    let signedCount = 0;
+    let quarantinedCount = 0;
+    for (const node of this.state.changeNodes) {
+      if (node.stackId !== stackId || node.status === 'landed') continue;
+      const evalRes = evaluateAndSignNodeGates(node, semConflicts);
+      if (evalRes.passed && evalRes.signedProof) {
+        node.signedProof = evalRes.signedProof;
+        node.quarantineState = (node.approvals?.some((a) => a.preserved)) ? 'human_reviewed' : 'ready_for_human';
+        node.humanNotificationReady = true;
+        signedCount++;
+      } else {
+        node.signedProof = undefined;
+        node.quarantineState = 'quarantined';
+        node.humanNotificationReady = false;
+        quarantinedCount++;
+      }
+      node.updatedAt = new Date().toISOString();
+    }
+
+    this.recordOp(
+      'verify_gates',
+      `Portes déterministes exécutées (${stackId}) : ${signedCount} preuve(s) signée(s), ${quarantinedCount} en quarantaine.`,
+      actor,
+      'agent',
+      snapshotBefore
+    );
+    this.version++;
+    this.save();
+    return { signedCount, quarantinedCount, ...this.getTrustBundle() };
+  }
+
+  applySonarQubeWebhookResult(payload: {
+    changeId: string;
+    projectKey: string;
+    taskId?: string;
+    status: 'OK' | 'ERROR' | 'WARN';
+    dashboardUrl?: string;
+  }) {
+    const target = this.state.changeNodes.find(
+      (n) => n.changeId.toLowerCase() === payload.changeId.toLowerCase()
+    );
+    if (!target) return null;
+
+    const snapshotBefore = cloneNodes(this.state.changeNodes);
+    const now = new Date().toISOString();
+    target.externalStaticGate = {
+      provider: 'sonarqube',
+      status: payload.status,
+      projectKey: payload.projectKey,
+      taskId: payload.taskId,
+      dashboardUrl: payload.dashboardUrl,
+      receivedAt: now,
+    };
+
+    const semConflicts = detectStackSemanticConflicts(this.state.changeNodes);
+    this.state.semanticConflicts = semConflicts;
+    const evalRes = evaluateAndSignNodeGates(target, semConflicts);
+
+    if (evalRes.passed && evalRes.signedProof) {
+      target.signedProof = evalRes.signedProof;
+      target.quarantineState = target.approvals?.some((a) => a.preserved)
+        ? 'human_reviewed'
+        : 'ready_for_human';
+      target.humanNotificationReady = true;
+    } else {
+      target.signedProof = undefined;
+      target.quarantineState = 'quarantined';
+      target.humanNotificationReady = false;
+    }
+    target.updatedAt = now;
+
+    this.recordOp(
+      'verify_gates',
+      `Webhook SonarQube (${payload.projectKey}) : Quality Gate ${payload.status} sur ${target.changeId} (${evalRes.passed ? 'preuve signée' : 'quarantaine maintenue'}).`,
+      'SonarQube Webhook',
+      'agent',
+      snapshotBefore
+    );
+    this.version++;
+    this.save();
+    return {
+      nodeId: target.id,
+      changeId: target.changeId,
+      quarantineState: target.quarantineState,
+      signedProofId: target.signedProof?.proofId ?? null,
+      qualityGateStatus: payload.status,
+      ...this.getTrustBundle(),
+    };
   }
 
   approveNode(

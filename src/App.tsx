@@ -14,13 +14,16 @@ import {
   Trash2,
 } from 'lucide-react';
 import type {
+  AgentIdentity,
   ChangeNode,
   DiagramDoc,
   DiagramType,
   MergeQueueBatch,
   OperationLogEntry,
   PullRequest,
+  SemanticConflict,
   ServerStateSnapshot,
+  TrunkProtectionRules,
   WSMessage,
 } from './shared/types.ts';
 import { renderPlantUML, type DiagramThemeKey } from './lib/plantuml/index.ts';
@@ -65,6 +68,16 @@ export default function App() {
   const [changeNodes, setChangeNodes] = useState<ChangeNode[]>([]);
   const [opLog, setOpLog] = useState<OperationLogEntry[]>([]);
   const [mergeQueue, setMergeQueue] = useState<MergeQueueBatch[]>([]);
+  const [agentIdentities, setAgentIdentities] = useState<AgentIdentity[]>([]);
+  const [semanticConflicts, setSemanticConflicts] = useState<SemanticConflict[]>([]);
+  const [trunkRules, setTrunkRules] = useState<TrunkProtectionRules>({
+    trunkName: 'main',
+    requireSignedProof: true,
+    requireHumanApproval: true,
+    blockSemanticConflicts: true,
+    updatedBy: 'PineRung Policy',
+    updatedAt: '',
+  });
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
 
@@ -131,6 +144,9 @@ export default function App() {
       setChangeNodes(Array.isArray(data.changeNodes) ? data.changeNodes : []);
       setOpLog(Array.isArray(data.opLog) ? data.opLog : []);
       setMergeQueue(Array.isArray(data.mergeQueue) ? data.mergeQueue : []);
+      setAgentIdentities(Array.isArray(data.agentIdentities) ? data.agentIdentities : []);
+      setSemanticConflicts(Array.isArray(data.semanticConflicts) ? data.semanticConflicts : []);
+      if (data.trunkRules) setTrunkRules(data.trunkRules);
       if (data.diagrams.length > 0) {
         const first = data.diagrams[0];
         setActiveDiagramId(first.id);
@@ -238,6 +254,9 @@ export default function App() {
         setChangeNodes(msg.changeNodes);
         if (Array.isArray(msg.opLog)) setOpLog(msg.opLog);
         if (Array.isArray(msg.mergeQueue)) setMergeQueue(msg.mergeQueue);
+        if (Array.isArray(msg.agentIdentities)) setAgentIdentities(msg.agentIdentities);
+        if (Array.isArray(msg.semanticConflicts)) setSemanticConflicts(msg.semanticConflicts);
+        if (msg.trunkRules) setTrunkRules(msg.trunkRules);
       }
     },
     [activeDiagramId, activeBranch]
@@ -601,12 +620,18 @@ export default function App() {
           changeNodes={changeNodes}
           opLog={opLog}
           mergeQueue={mergeQueue}
+          agentIdentities={agentIdentities}
+          semanticConflicts={semanticConflicts}
+          trunkRules={trunkRules}
           currentUser={userName}
           diagramTheme={diagramTheme}
-          onUpdateGraph={(nextNodes, nextOpLog, nextMergeQueue, msg) => {
+          onUpdateGraph={(nextNodes, nextOpLog, nextMergeQueue, msg, trust) => {
             setChangeNodes(nextNodes);
             if (Array.isArray(nextOpLog)) setOpLog(nextOpLog);
             if (Array.isArray(nextMergeQueue)) setMergeQueue(nextMergeQueue);
+            if (Array.isArray(trust?.agentIdentities)) setAgentIdentities(trust.agentIdentities);
+            if (Array.isArray(trust?.semanticConflicts)) setSemanticConflicts(trust.semanticConflicts);
+            if (trust?.trunkRules) setTrunkRules(trust.trunkRules);
             if (msg) notify(msg);
           }}
           onOpenDiagram={(diagramId) => selectDiagram(diagramId)}

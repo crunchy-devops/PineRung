@@ -342,7 +342,45 @@
         }
       ],
       "lastReviewedRev": 1,
-      "lastReviewedSource": "@startuml\ntitle PineRung Metadata Schema\nentity diagrams {\n  * id : uuid\n  --\n  slug : varchar(120)\n  title : varchar(200)\n  org_id : uuid\n}\n\nentity org_quotas {\n  * org_id : uuid\n  --\n  max_diagrams : integer\n}\n@enduml"
+      "lastReviewedSource": "@startuml\ntitle PineRung Metadata Schema\nentity diagrams {\n  * id : uuid\n  --\n  slug : varchar(120)\n  title : varchar(200)\n  org_id : uuid\n}\n\nentity org_quotas {\n  * org_id : uuid\n  --\n  max_diagrams : integer\n}\n@enduml",
+      "signedProof": {
+        "proofId": "prf-c6729e0d44",
+        "changeId": "CHG-QUOTA-01",
+        "rev": 2,
+        "contentHash": "6c4192c04f63",
+        "patchId": "c73b4505a5fc",
+        "gates": [
+          {
+            "id": "plantuml_syntax",
+            "label": "Compilation / Syntaxe PlantUML",
+            "status": "passed",
+            "detail": "Balises @start/@end équilibrées et parsables."
+          },
+          {
+            "id": "prompt_specs",
+            "label": "Traçabilité @prompt",
+            "status": "passed",
+            "detail": "1 directive(s) @prompt vérifiée(s)."
+          },
+          {
+            "id": "static_analysis",
+            "label": "Analyse statique (SonarQube)",
+            "status": "passed",
+            "detail": "Aucun secret codé en dur, instruction destructive ni marqueur bloquant."
+          },
+          {
+            "id": "contract_tests",
+            "label": "Tests de contrat & sémantique",
+            "status": "passed",
+            "detail": "Aucun conflit textuel ou sémantique bloquant sur ce nœud."
+          }
+        ],
+        "signature": "c6729e0d4455214096ec18c4f2ad18eab2cd5d824833063e3f67f3ede0204dd4",
+        "verifierId": "pinerung-gatekeeper-v1",
+        "signedAt": "2026-12-28T11:19:25.439Z"
+      },
+      "quarantineState": "human_reviewed",
+      "humanNotificationReady": true
     },
     {
       "id": "cn-api-02",
@@ -419,7 +457,45 @@
         }
       ],
       "lastReviewedRev": 1,
-      "lastReviewedSource": "@startuml\ntitle Quota Guard API\n' @prompt[feature] Go API: Enforce org_quotas check atomically before running AI agents or creating diagrams.\n' @prompt[test] Backend: Verify HTTP 429 QuotaExceeded payload returns retry_after_sec.\nparticipant \"Client\" as C\nparticipant \"Go API\" as API\nparticipant \"Quota Middleware\" as QM\ndatabase \"PostgreSQL\" as DB\nC -> API : POST /api/diagrams\nAPI -> QM : Check org_quotas(org_id)\nQM -> DB : SELECT max_agent_runs_per_hour, current_runs\nalt Under quota\n  DB --> QM : Allowed\n  QM --> API : Pass\n  API -> DB : INSERT diagram + increment current_runs\n  DB --> API : 201 Created\nelse Quota exceeded\n  DB --> QM : Limit reached\n  API --> C : 429 QuotaExceeded (retry_after_sec)\nend\n@enduml"
+      "lastReviewedSource": "@startuml\ntitle Quota Guard API\n' @prompt[feature] Go API: Enforce org_quotas check atomically before running AI agents or creating diagrams.\n' @prompt[test] Backend: Verify HTTP 429 QuotaExceeded payload returns retry_after_sec.\nparticipant \"Client\" as C\nparticipant \"Go API\" as API\nparticipant \"Quota Middleware\" as QM\ndatabase \"PostgreSQL\" as DB\nC -> API : POST /api/diagrams\nAPI -> QM : Check org_quotas(org_id)\nQM -> DB : SELECT max_agent_runs_per_hour, current_runs\nalt Under quota\n  DB --> QM : Allowed\n  QM --> API : Pass\n  API -> DB : INSERT diagram + increment current_runs\n  DB --> API : 201 Created\nelse Quota exceeded\n  DB --> QM : Limit reached\n  API --> C : 429 QuotaExceeded (retry_after_sec)\nend\n@enduml",
+      "signedProof": {
+        "proofId": "prf-2d6f78ce38",
+        "changeId": "CHG-QUOTA-02",
+        "rev": 1,
+        "contentHash": "782029fd1666",
+        "patchId": "3a5e52f96491",
+        "gates": [
+          {
+            "id": "plantuml_syntax",
+            "label": "Compilation / Syntaxe PlantUML",
+            "status": "passed",
+            "detail": "Balises @start/@end équilibrées et parsables."
+          },
+          {
+            "id": "prompt_specs",
+            "label": "Traçabilité @prompt",
+            "status": "passed",
+            "detail": "2 directive(s) @prompt vérifiée(s)."
+          },
+          {
+            "id": "static_analysis",
+            "label": "Analyse statique (SonarQube)",
+            "status": "passed",
+            "detail": "Aucun secret codé en dur, instruction destructive ni marqueur bloquant."
+          },
+          {
+            "id": "contract_tests",
+            "label": "Tests de contrat & sémantique",
+            "status": "passed",
+            "detail": "Aucun conflit textuel ou sémantique bloquant sur ce nœud."
+          }
+        ],
+        "signature": "2d6f78ce38af9e9401849b14eafff91f515518190569fdd0e59ca339e50fd1c8",
+        "verifierId": "pinerung-gatekeeper-v1",
+        "signedAt": "2026-12-28T11:19:25.440Z"
+      },
+      "quarantineState": "human_reviewed",
+      "humanNotificationReady": true
     },
     {
       "id": "cn-ui-03",
@@ -497,7 +573,9 @@
       ],
       "patchId": "d2618ab74916",
       "approvals": [],
-      "reviewComments": []
+      "reviewComments": [],
+      "quarantineState": "quarantined",
+      "humanNotificationReady": false
     },
     {
       "id": "cn-gate-04",
@@ -556,7 +634,45 @@
       "updatedAt": "2026-12-28T09:53:58.215Z",
       "patchId": "f774878b3848",
       "approvals": [],
-      "reviewComments": []
+      "reviewComments": [],
+      "signedProof": {
+        "proofId": "prf-605d7fd695",
+        "changeId": "CHG-QUOTA-04",
+        "rev": 1,
+        "contentHash": "ccd0ebdfa080",
+        "patchId": "f774878b3848",
+        "gates": [
+          {
+            "id": "plantuml_syntax",
+            "label": "Compilation / Syntaxe PlantUML",
+            "status": "passed",
+            "detail": "Balises @start/@end équilibrées et parsables."
+          },
+          {
+            "id": "prompt_specs",
+            "label": "Traçabilité @prompt",
+            "status": "passed",
+            "detail": "1 directive(s) @prompt vérifiée(s)."
+          },
+          {
+            "id": "static_analysis",
+            "label": "Analyse statique (SonarQube)",
+            "status": "passed",
+            "detail": "Aucun secret codé en dur, instruction destructive ni marqueur bloquant."
+          },
+          {
+            "id": "contract_tests",
+            "label": "Tests de contrat & sémantique",
+            "status": "passed",
+            "detail": "Aucun conflit textuel ou sémantique bloquant sur ce nœud."
+          }
+        ],
+        "signature": "605d7fd695b361ae86ef0bfe1a40efe8435a7aadbbc1f1e447e889fcafeaa5b4",
+        "verifierId": "pinerung-gatekeeper-v1",
+        "signedAt": "2026-12-28T11:19:25.440Z"
+      },
+      "quarantineState": "ready_for_human",
+      "humanNotificationReady": true
     }
   ],
   "opLog": [
@@ -822,5 +938,90 @@
       ]
     }
   ],
-  "mergeQueue": []
+  "mergeQueue": [],
+  "agentIdentities": [
+    {
+      "id": "ag-schema",
+      "name": "Agent-Schema",
+      "keyAlgorithm": "ed25519",
+      "keyFingerprint": "SHA256:lE3BLx3IJc3PBeCE+VGFQA605hQ8aNdxoj1Ydj/R1Vs",
+      "publicKeyShort": "ed25519:12692ffe81a60f6d",
+      "scopes": [
+        "draft:write",
+        "stack:push"
+      ],
+      "allowedWorkspace": "ephemeral/agent-schema",
+      "canApproveSelf": false,
+      "canEditTrunkRules": false,
+      "canLand": false,
+      "revoked": false,
+      "createdAt": "2026-12-28T11:19:25.437Z"
+    },
+    {
+      "id": "ag-go-api",
+      "name": "Agent-Go-API",
+      "keyAlgorithm": "ed25519",
+      "keyFingerprint": "SHA256:ngcdXIiS4JyGQV+Q+00xCF+y6V/hbvJzQaU0d7TEzPo",
+      "publicKeyShort": "ed25519:db70f5bbcfe36f9b",
+      "scopes": [
+        "draft:write",
+        "stack:push"
+      ],
+      "allowedWorkspace": "ephemeral/agent-go-api",
+      "canApproveSelf": false,
+      "canEditTrunkRules": false,
+      "canLand": false,
+      "revoked": false,
+      "createdAt": "2026-12-28T11:19:25.437Z"
+    },
+    {
+      "id": "ag-vite-ui",
+      "name": "Agent-Vite-UI",
+      "keyAlgorithm": "ed25519",
+      "keyFingerprint": "SHA256:U1+F8gDuP11B0phOfJiDeIRbtxeu0qu/UinfN5lqMM0",
+      "publicKeyShort": "ed25519:5019085618b3a897",
+      "scopes": [
+        "draft:write",
+        "stack:push"
+      ],
+      "allowedWorkspace": "ephemeral/agent-vite-ui",
+      "canApproveSelf": false,
+      "canEditTrunkRules": false,
+      "canLand": false,
+      "revoked": false,
+      "createdAt": "2026-12-28T11:19:25.437Z"
+    }
+  ],
+  "trunkRules": {
+    "trunkName": "main",
+    "requireSignedProof": true,
+    "requireHumanApproval": true,
+    "blockSemanticConflicts": true,
+    "updatedBy": "System",
+    "updatedAt": "2026-12-28T11:19:25.437Z"
+  },
+  "semanticConflicts": [
+    {
+      "id": "sem-payload-stack-quotas-CHG-QUOTA-01-CHG-QUOTA-03-reset_at",
+      "stackId": "stack-quotas",
+      "contractKind": "api_payload",
+      "severity": "error",
+      "sourceChangeId": "CHG-QUOTA-01",
+      "targetChangeId": "CHG-QUOTA-03",
+      "symbol": "reset_at",
+      "summary": "Dérive de contrat sans conflit textuel : CHG-QUOTA-01 expose \"reset_at\" mais la couche UI CHG-QUOTA-03 (bannière 429) ne le consomme pas.",
+      "remediation": "Mettre à jour CHG-QUOTA-03 pour lire \"reset_at\" (ISO timestamp) ou résoudre le conflit embarqué."
+    },
+    {
+      "id": "sem-payload-stack-quotas-CHG-QUOTA-02-CHG-QUOTA-03-retry_after_sec",
+      "stackId": "stack-quotas",
+      "contractKind": "api_payload",
+      "severity": "warning",
+      "sourceChangeId": "CHG-QUOTA-02",
+      "targetChangeId": "CHG-QUOTA-03",
+      "symbol": "retry_after_sec",
+      "summary": "Contrat API asymétrique : CHG-QUOTA-02 renvoie \"retry_after_sec\" sur 429 QuotaExceeded, mais CHG-QUOTA-03 ne le documente pas dans son composant.",
+      "remediation": "Référencer explicitement \"retry_after_sec\" dans la spec ou le composant UI CHG-QUOTA-03."
+    }
+  ]
 }

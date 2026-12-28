@@ -11,6 +11,7 @@ Selon le mode de déploiement choisi :
 - **Mode local (Express + Vite + WebSocket)** : Node.js **22+**, `npm` et une clé `GEMINI_API_KEY` pour les fonctionnalités IA.
 - **Mode conteneurisé (Vite + Backend Go + PostgreSQL 16)** : **Docker** et **Docker Compose v2**, ainsi qu’une clé `GEMINI_API_KEY`.
 - **Optionnel (workflow colocalisé)** : le client **Jujutsu (`jj`)** à côté de **Git** si vous souhaitez piloter vos dépôts locaux avec la même sémantique que le *Change Graph*.
+- **Systèmes supportés** : Linux, macOS et **Windows 11** (Node.js 22+ en local ou **Docker Desktop avec backend WSL2** pour la stack conteneurisée).
 
 ---
 
@@ -20,7 +21,11 @@ Selon le mode de déploiement choisi :
 
 1. Copiez le fichier d’environnement et renseignez votre clé Gemini :
    ```bash
+   # Linux / macOS / Git Bash
    cp .env.example .env
+
+   # Windows 11 (PowerShell)
+   Copy-Item .env.example .env
    ```
    Variables attendues dans `.env` :
    ```env
@@ -50,9 +55,13 @@ Selon le mode de déploiement choisi :
 
 Le blueprint conteneurisé se trouve dans le dossier `deploy/` (`docker-compose.yml`, `Dockerfile.frontend`, `Dockerfile.backend`, `backend/main.go`, `backend/schema.sql`).
 
-1. Exportez la variable `GEMINI_API_KEY` et remplacez le mot de passe PostgreSQL par défaut (`change_me_in_env`) dans `deploy/docker-compose.yml` avant la mise en production :
+1. Définissez la variable `GEMINI_API_KEY` et remplacez le mot de passe PostgreSQL par défaut (`change_me_in_env`) dans `deploy/docker-compose.yml` avant la mise en production :
    ```bash
+   # Linux / macOS / Git Bash
    export GEMINI_API_KEY="votre_cle_api_gemini"
+
+   # Windows 11 (PowerShell)
+   $env:GEMINI_API_KEY="votre_cle_api_gemini"
    ```
 
 2. Démarrez la stack complète :
@@ -212,7 +221,39 @@ Ouvrez l’onglet **Change Graph** pour passer des exigences aux changements emp
 
 ---
 
-## 6. Vérification et dépannage rapide
+## 6. Partager le projet en `.zip` (et Windows 11)
+
+PineRung est entièrement compatible avec **Windows 11** : `npm install`, `npm run dev`, `npm run build`, `npm start` et `npm run lint` fonctionnent nativement dans PowerShell, Windows Terminal ou Git Bash, et les chemins de fichiers serveur utilisent `path.join` / `path.resolve`.
+
+### Quoi inclure ou exclure dans l’archive `.zip`
+
+| Élément | Action | Raison |
+| --- | --- | --- |
+| `node_modules/` | **Exclure** | Volumineux et dépendant de la plateforme ; recréé par `npm install`. |
+| `dist/` | **Exclure** | Artefact généré par `npm run build`. |
+| `.env` | **Exclure absolument** | Contient votre clé secrète `GEMINI_API_KEY`. |
+| `.env.example` | **Inclure** | Sert de modèle au destinataire pour créer son propre `.env`. |
+| `.pinerung-data/store.json` | **Optionnel** | Inclure pour partager vos diagrammes, PRs et *Change Graph* existants ; omettre pour repartir des données de démonstration. |
+
+### Démarrage pour le développeur sous Windows 11
+
+1. Décompressez l’archive `.zip` et ouvrez le dossier dans **PowerShell** ou **Windows Terminal**.
+2. Créez le fichier `.env` avec sa propre clé :
+   ```powershell
+   Copy-Item .env.example .env
+   ```
+3. Installez et lancez l’application :
+   ```powershell
+   npm install
+   npm run dev
+   ```
+4. Ouvrez **http://localhost:3000**.
+
+> **Point d’attention Windows** : le script `npm run clean` utilise `rm -rf` (exécutez-le depuis Git Bash / WSL ou supprimez le dossier `dist` manuellement dans l’Explorateur / PowerShell via `Remove-Item -Recurse -Force dist`). Pour le mode Docker sous Windows 11, utilisez **Docker Desktop** avec le backend **WSL2**.
+
+---
+
+## 7. Vérification et dépannage rapide
 
 - **Les fonctionnalités IA renvoient une erreur** : vérifiez que `GEMINI_API_KEY` est bien définie dans `.env` (mode local) ou dans l’environnement Docker avant `docker compose up`, puis redémarrez le serveur.
 - **Réinitialiser les données locales de démonstration** : arrêtez le serveur, supprimez `.pinerung-data/store.json`, puis relancez `npm run dev` — les diagrammes et la stack de référence seront régénérés automatiquement.
@@ -225,3 +266,31 @@ Ouvrez l’onglet **Change Graph** pour passer des exigences aux changements emp
   ```bash
   npm run lint && npm run build
   ```
+
+---
+
+## 8. Activer SonarQube en option (Docker Compose + Webhook)
+
+Par défaut, **PineRung** exécute la porte *Analyse statique (SonarQube)* avec des règles locales en mémoire. Pour brancher un vrai serveur **SonarQube** et **SonarScanner** :
+
+1. Renseignez les variables dans `.env` (sans jamais committer `.env`) :
+   ```dotenv
+   SONARQUBE_DB_PASSWORD=un_mot_de_passe_fort
+   SONARQUBE_WEBHOOK_SECRET=un_secret_hmac_partage
+   SONAR_HOST_URL=http://sonarqube:9000
+   SONAR_TOKEN=votre_jeton_sonarqube
+   ```
+2. Démarrez la stack avec le profil `sonarqube` :
+   ```bash
+   docker compose -f deploy/docker-compose.yml --profile sonarqube up -d
+   ```
+   L’interface SonarQube est exposée localement sur **http://127.0.0.1:9000** (avec sa base PostgreSQL dédiée `sonarqube-db`).
+3. Configurez dans SonarQube (*Administration → Configuration → Webhooks*) un webhook vers :
+   - URL : `http://api:8080/api/webhooks/sonarqube` (ou l’URL publique HTTPS de votre instance PineRung)
+   - Secret : la même valeur que `SONARQUBE_WEBHOOK_SECRET` (vérification `X-Sonar-Webhook-HMAC-SHA256`).
+4. Lancez une analyse ponctuelle avec le conteneur `sonar-scanner` en précisant le **Change ID** :
+   ```bash
+   CHANGE_ID=CHG-QUOTA-01 docker compose -f deploy/docker-compose.yml --profile sonarqube-scan run --rm sonar-scanner
+   ```
+   Lorsque SonarQube renvoie `OK`, le serveur PineRung signe la preuve **HMAC-SHA256** (si les 3 autres portes sont vertes) ; un statut `ERROR` ou `WARN` maintient automatiquement la quarantaine.
+
